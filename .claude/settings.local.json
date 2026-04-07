@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cd /d D:cutter)",
+      "Bash(python -c \"import cv2, numpy, PIL; print\\(''deps OK''\\)\")",
+      "Bash(python \"D:/cutter/grid_cutter.py\" --help)",
+      "Bash(python:*)"
+    ]
+  }
+}

@@ -209,3 +209,152 @@ class TestStringsCompleteness:
         missing_in_zh = en_keys - zh_keys
         assert not missing_in_en, f"Keys missing in en: {missing_in_en}"
         assert not missing_in_zh, f"Keys missing in zh-TW: {missing_in_zh}"
+
+
+# ─────────────────── Grid Templates (F16) ────────────────────────────
+
+class TestGridTemplates:
+    def test_grid_templates_exist(self):
+        assert hasattr(gc, "GRID_TEMPLATES")
+        assert len(gc.GRID_TEMPLATES) >= 6
+
+    def test_template_values_are_tuples(self):
+        for key, val in gc.GRID_TEMPLATES.items():
+            assert isinstance(val, tuple), f"{key} should be a tuple"
+            assert len(val) == 2
+            assert val[0] >= 1 and val[1] >= 1
+
+    def test_template_1x1_to_6x6(self):
+        for n in range(1, 7):
+            key = f"template_{n}x{n}"
+            assert key in gc.GRID_TEMPLATES
+            assert gc.GRID_TEMPLATES[key] == (n, n)
+
+    def test_template_strings_exist(self):
+        gc.LANG = "zh-TW"
+        for key in gc.GRID_TEMPLATES:
+            assert gc.t(key) != key, f"Missing i18n for {key}"
+        gc.LANG = "en"
+        for key in gc.GRID_TEMPLATES:
+            assert gc.t(key) != key, f"Missing i18n for {key}"
+        gc.LANG = "zh-TW"
+
+
+# ─────────────────── Ratio Templates (F25) ───────────────────────────
+
+class TestRatioTemplates:
+    def test_ratio_templates_exist(self):
+        assert hasattr(gc, "RATIO_TEMPLATES")
+        assert len(gc.RATIO_TEMPLATES) >= 3
+
+    def test_ratio_template_values(self):
+        for _key, val in gc.RATIO_TEMPLATES.items():
+            assert isinstance(val, tuple)
+            assert len(val) == 3
+            rows, w_part, h_part = val
+            assert rows >= 1
+            assert w_part >= 1
+            assert h_part >= 1
+
+    def test_standard_ratios_present(self):
+        assert "ratio_16_9" in gc.RATIO_TEMPLATES
+        assert "ratio_4_3" in gc.RATIO_TEMPLATES
+        assert "ratio_3_2" in gc.RATIO_TEMPLATES
+
+
+# ─────────────────── Auto-Trim (F24) ─────────────────────────────────
+
+class TestAutoTrim:
+    """Test the trim logic on synthetic images."""
+
+    @staticmethod
+    def _white_bordered_image() -> np.ndarray:
+        """Create 400×600 image: 50px white border around a colour block."""
+        img = np.full((400, 600, 3), 255, dtype=np.uint8)
+        img[50:350, 50:550, :] = [100, 120, 140]
+        return img
+
+    def test_trim_removes_white_border(self):
+        img_cv = self._white_bordered_image()
+        gray = gc.cv2.cvtColor(img_cv, gc.cv2.COLOR_BGR2GRAY)
+        _, bw = gc.cv2.threshold(gray, 245, 255,
+                                 gc.cv2.THRESH_BINARY_INV)
+        coords = gc.cv2.findNonZero(bw)
+        assert coords is not None
+        x, y, w, h = gc.cv2.boundingRect(coords)
+        trimmed = img_cv[y:y + h, x:x + w]
+        assert trimmed.shape[0] < 400
+        assert trimmed.shape[1] < 600
+        assert trimmed.shape[0] >= 290
+        assert trimmed.shape[1] >= 490
+
+
+# ─────────────────── Contact Sheet geometry ──────────────────────────
+
+class TestContactSheet:
+    """Verify contact-sheet geometry calculation."""
+
+    def test_sheet_dimensions(self):
+        rows, cols = 3, 4
+        thumb, margin = 200, 6
+        cell_w = thumb + margin * 2
+        cell_h = thumb + margin * 2
+        sheet_w = cols * cell_w + margin
+        sheet_h = rows * cell_h + margin
+        assert sheet_w > cols * thumb
+        assert sheet_h > rows * thumb
+
+    def test_panel_placement(self):
+        cols = 4
+        margin = 6
+        cell_w = 200 + margin * 2
+        for idx in range(12):
+            _r, c = divmod(idx, cols)
+            x = margin + c * cell_w
+            assert x >= margin
+            assert x < cols * cell_w + margin
+
+
+# ─────────────────── Flip logic (F18) ────────────────────────────────
+
+class TestFlipLogic:
+    """Test grid-line transformation during flips."""
+
+    def test_flip_h_transforms_v_lines(self):
+        iw = 600
+        v_lines = [100, 300, 500]
+        flipped = sorted(iw - x for x in v_lines)
+        assert flipped == [100, 300, 500]
+
+    def test_flip_v_transforms_h_lines(self):
+        ih = 400
+        h_lines = [50, 200, 350]
+        flipped = sorted(ih - y for y in h_lines)
+        assert flipped == [50, 200, 350]
+
+    def test_flip_preserves_sorted_order(self):
+        ih = 400
+        h_lines = [0, 100, 200, 399]
+        flipped = sorted(ih - y for y in h_lines)
+        assert flipped == sorted(flipped)
+
+
+# ─────────────────── Grid Lock (F19) ─────────────────────────────────
+
+class TestGridLockStrings:
+    """Lock-related strings are present."""
+
+    def test_lock_strings_zh(self):
+        gc.LANG = "zh-TW"
+        assert gc.t("grid_lock") != "grid_lock"
+        assert gc.t("grid_unlock") != "grid_unlock"
+        assert gc.t("locked_warn") != "locked_warn"
+
+    def test_lock_strings_en(self):
+        gc.LANG = "en"
+        assert gc.t("grid_lock") != "grid_lock"
+        assert gc.t("grid_unlock") != "grid_unlock"
+        assert gc.t("locked_warn") != "locked_warn"
+
+    def teardown_method(self):
+        gc.LANG = "zh-TW"

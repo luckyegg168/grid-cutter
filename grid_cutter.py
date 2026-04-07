@@ -2,7 +2,7 @@
 GridCutter — 漫畫 / 分鏡面板切割工具
 Auto-detects grid lines and cuts images into individually-numbered panels.
 
-Features (v2.0):
+Features (v3.0):
   F1  Image Loading (file / folder / drag-drop)
   F2  Auto Grid Detection
   F3  Interactive Grid Editor
@@ -18,6 +18,16 @@ Features (v2.0):
   F13 Drag & Drop image file support (tkinterdnd2 optional)
   F14 Panel Padding / Margin Trim
   F15 Recent-Files History
+  F16 Grid Templates (1×1 ~ 6×6 presets)
+  F17 Custom NxM Grid
+  F18 Image Flip (Horizontal / Vertical)
+  F19 Grid Lock (prevent accidental edits)
+  F20 Panel Number Toggle (show/hide indices)
+  F21 Contact Sheet Export
+  F22 Grid Opacity Control
+  F23 Panel Size Display
+  F24 Auto-Trim Whitespace
+  F25 Quick Ratio Templates (16:9, 4:3, 3:2)
 """
 
 from __future__ import annotations
@@ -27,7 +37,7 @@ import os
 import tkinter as tk
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
@@ -92,6 +102,33 @@ STRINGS: dict[str, dict[str, str]] = {
         "shortcuts_hint":   "快捷鍵：Ctrl+O 開圖 · Ctrl+Z 復原 · Ctrl+Y 重做\n"
                             "Ctrl+D 偵測 · R 旋轉 · Ctrl+S 切割儲存",
         "drag_drop_hint":   "拖曳圖片到視窗即可開啟",
+        "grid_template":    "格線模板",
+        "template_1x1":     "1×1（不切割）",
+        "template_2x2":     "2×2",
+        "template_3x3":     "3×3",
+        "template_4x4":     "4×4",
+        "template_5x5":     "5×5",
+        "template_6x6":     "6×6",
+        "custom_grid":      "自訂 N×M …",
+        "custom_rows":      "列數 (rows)",
+        "custom_cols":      "欄數 (cols)",
+        "flip_h":           "↔ 水平翻轉",
+        "flip_v":           "↕ 垂直翻轉",
+        "grid_lock":        "🔒 鎖定格線",
+        "grid_unlock":      "🔓 解鎖格線",
+        "locked_warn":      "格線已鎖定，請先解鎖。",
+        "show_numbers":     "顯示編號",
+        "hide_numbers":     "隱藏編號",
+        "contact_sheet":    "📋 合併總覽",
+        "contact_done":     "已匯出總覽圖 → {path}",
+        "grid_opacity":     "格線透明度",
+        "show_panel_size":  "顯示面板尺寸",
+        "auto_trim":        "✂ 自動裁邊",
+        "trim_done":        "已裁除空白邊界 ({t}px 上 / {b}px 下 / {l}px 左 / {r}px 右)",
+        "ratio_template":   "比例模板",
+        "ratio_16_9":       "16:9 (3行)",
+        "ratio_4_3":        "4:3 (3行)",
+        "ratio_3_2":        "3:2 (3行)",
     },
     "en": {
         "title":            "GridCutter — Panel Splitter v2",
@@ -147,6 +184,33 @@ STRINGS: dict[str, dict[str, str]] = {
         "shortcuts_hint":   "Shortcuts: Ctrl+O open · Ctrl+Z undo · Ctrl+Y redo\n"
                             "Ctrl+D detect · R rotate · Ctrl+S cut",
         "drag_drop_hint":   "Drag-and-drop image here to open",
+        "grid_template":    "Grid Template",
+        "template_1x1":     "1×1 (no cut)",
+        "template_2x2":     "2×2",
+        "template_3x3":     "3×3",
+        "template_4x4":     "4×4",
+        "template_5x5":     "5×5",
+        "template_6x6":     "6×6",
+        "custom_grid":      "Custom N×M …",
+        "custom_rows":       "Rows",
+        "custom_cols":       "Cols",
+        "flip_h":           "↔ Flip H",
+        "flip_v":           "↕ Flip V",
+        "grid_lock":        "🔒 Lock Grid",
+        "grid_unlock":      "🔓 Unlock Grid",
+        "locked_warn":      "Grid is locked. Unlock first.",
+        "show_numbers":     "Show Numbers",
+        "hide_numbers":     "Hide Numbers",
+        "contact_sheet":    "📋 Contact Sheet",
+        "contact_done":     "Contact sheet saved → {path}",
+        "grid_opacity":     "Grid Opacity",
+        "show_panel_size":  "Show Panel Size",
+        "auto_trim":        "✂ Auto-Trim",
+        "trim_done":        "Trimmed whitespace ({t}px top / {b}px bottom / {l}px left / {r}px right)",
+        "ratio_template":   "Ratio Template",
+        "ratio_16_9":       "16:9 (3 rows)",
+        "ratio_4_3":        "4:3 (3 rows)",
+        "ratio_3_2":        "3:2 (3 rows)",
     },
 }
 
@@ -327,6 +391,30 @@ MODE_NORMAL = "normal"
 MODE_ADD_H = "add_h"
 MODE_ADD_V = "add_v"
 
+# ─────────────────────────────────────────────────────────────────────
+#  Grid template presets  (F16)
+# ─────────────────────────────────────────────────────────────────────
+
+GRID_TEMPLATES: dict[str, tuple[int, int]] = {
+    "template_1x1": (1, 1),
+    "template_2x2": (2, 2),
+    "template_3x3": (3, 3),
+    "template_4x4": (4, 4),
+    "template_5x5": (5, 5),
+    "template_6x6": (6, 6),
+}
+
+# ─────────────────────────────────────────────────────────────────────
+#  Quick ratio templates  (F25)
+# ─────────────────────────────────────────────────────────────────────
+
+RATIO_TEMPLATES: dict[str, tuple[int, int, int]] = {
+    # (rows, w_parts, h_parts)  — cols calculated from image aspect vs ratio
+    "ratio_16_9": (3, 16, 9),
+    "ratio_4_3":  (3, 4, 3),
+    "ratio_3_2":  (3, 3, 2),
+}
+
 
 # ─────────────────────────────────────────────────────────────────────
 #  Main application
@@ -371,6 +459,12 @@ class GridCutterApp:
         # Theme (F11)
         self._theme_name = "dark"
         self.C: dict[str, str] = dict(THEMES["dark"])
+
+        # v3.0 state
+        self._grid_locked: bool = False        # F19
+        self._show_numbers: bool = True        # F20
+        self._grid_opacity: float = 1.0        # F22
+        self._show_panel_size: bool = False    # F23
 
         self.root.configure(bg=self.C["bg"])
         self._apply_style()
@@ -420,6 +514,10 @@ class GridCutterApp:
         bind("<Escape>", lambda _: self._set_mode(MODE_NORMAL))
         bind("<Control-t>", lambda _: self._toggle_theme())
         bind("<Control-T>", lambda _: self._toggle_theme())
+        bind("<Control-l>", lambda _: self._toggle_grid_lock())
+        bind("<Control-L>", lambda _: self._toggle_grid_lock())
+        bind("<Control-n>", lambda _: self._toggle_numbers())
+        bind("<Control-N>", lambda _: self._toggle_numbers())
 
     # ── Tk style ──────────────────────────────────────────────────────
 
@@ -514,6 +612,17 @@ class GridCutterApp:
         tb(t("cut_save"), self._cut_and_save, "Red.TButton")
         tb(t("batch_cut"), self._batch_cut, "Red.TButton")
         divider()
+        tb(t("flip_h"), self._flip_h)
+        tb(t("flip_v"), self._flip_v)
+        divider()
+        self._btn_lock = tb(t("grid_lock"), self._toggle_grid_lock)
+        self._btn_numbers = tb(
+            t("hide_numbers") if self._show_numbers
+            else t("show_numbers"), self._toggle_numbers)
+        divider()
+        tb(t("contact_sheet"), self._export_contact_sheet)
+        tb(t("auto_trim"), self._auto_trim)
+        divider()
         tb(t("theme_toggle"), self._toggle_theme)
 
         # Mode indicator
@@ -606,6 +715,59 @@ class GridCutterApp:
             "write",
             lambda *_: self.pad_lbl.config(
                 text=f"{self.padding_var.get()}px"))
+
+        self._sep(sb)
+
+        # ── Grid Templates (F16) ──
+        tk.Label(sb, text=t("grid_template"), bg=C["sidebar"], fg=C["sub"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     anchor=tk.W, padx=12, pady=(2, 2))
+        tpl_values = [k for k in GRID_TEMPLATES]
+        self._tpl_combo_var = tk.StringVar()
+        self._tpl_combo = ttk.Combobox(
+            sb, textvariable=self._tpl_combo_var, values=tpl_values,
+            state="readonly", width=14)
+        self._tpl_combo.pack(anchor=tk.W, padx=12, pady=2)
+        self._tpl_combo.bind("<<ComboboxSelected>>",
+                             self._on_template_select)
+        ttk.Button(sb, text=t("custom_grid"), command=self._custom_grid,
+                   style="TButton").pack(anchor=tk.W, padx=12, pady=2)
+
+        # ── Quick Ratio Templates (F25) ──
+        tk.Label(sb, text=t("ratio_template"), bg=C["sidebar"],
+                 fg=C["sub"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     anchor=tk.W, padx=12, pady=(6, 2))
+        ratio_values = [k for k in RATIO_TEMPLATES]
+        self._ratio_combo_var = tk.StringVar()
+        self._ratio_combo = ttk.Combobox(
+            sb, textvariable=self._ratio_combo_var, values=ratio_values,
+            state="readonly", width=14)
+        self._ratio_combo.pack(anchor=tk.W, padx=12, pady=2)
+        self._ratio_combo.bind("<<ComboboxSelected>>",
+                               self._on_ratio_select)
+
+        # ── Grid Opacity (F22) ──
+        self._lbl(sb, "grid_opacity")
+        self._opacity_var = tk.DoubleVar(value=self._grid_opacity)
+        orow = self._slider_row(sb, self._opacity_var, 0.1, 1.0,
+                                cmd=self._on_opacity)
+        self._opacity_lbl = tk.Label(
+            orow, text="100%", bg=C["sidebar"], fg=C["blue"],
+            font=("Segoe UI", 9), width=6)
+        self._opacity_lbl.pack(side=tk.LEFT)
+
+        # ── Panel Size Display (F23) ──
+        self._panel_size_var = tk.BooleanVar(value=self._show_panel_size)
+        tk.Checkbutton(
+            sb, text=t("show_panel_size"),
+            variable=self._panel_size_var,
+            bg=C["sidebar"], fg=C["text"],
+            selectcolor=C["surface"],
+            activebackground=C["sidebar"],
+            activeforeground=C["text"],
+            command=self._toggle_panel_size,
+        ).pack(anchor=tk.W, padx=12, pady=2)
 
         self._sep(sb)
 
@@ -842,6 +1004,9 @@ class GridCutterApp:
         if self.img_cv is None:
             messagebox.showwarning("", t("no_image_warn"))
             return
+        if self._grid_locked:
+            messagebox.showinfo("", t("locked_warn"))
+            return
         self._push_undo()
         min_panel = self.gap_var.get()
         self.h_lines, self.v_lines = self.detector.detect(
@@ -851,6 +1016,9 @@ class GridCutterApp:
         self._render()
 
     def _clear_grid(self) -> None:
+        if self._grid_locked:
+            messagebox.showinfo("", t("locked_warn"))
+            return
         self._push_undo()
         self.h_lines = []
         self.v_lines = []
@@ -934,22 +1102,26 @@ class GridCutterApp:
         self.canvas.config(scrollregion=(0, 0, nw, nh))
         self.canvas.create_image(0, 0, anchor=tk.NW, image=self._tk_img)
 
-        # H lines
+        # H lines (with opacity via stipple)
+        h_stipple = "" if self._grid_opacity >= 0.9 else "gray50"
         for hy in self.h_lines:
             y = int(hy * self.scale)
             self.canvas.create_line(0, y, nw, y, fill=C["red"],
-                                    width=2, dash=(8, 3), tags="hgrid")
+                                    width=2, dash=(8, 3),
+                                    stipple=h_stipple, tags="hgrid")
         # V lines
         for vx in self.v_lines:
             x = int(vx * self.scale)
             self.canvas.create_line(x, 0, x, nh, fill=C["cyan"],
-                                    width=2, dash=(8, 3), tags="vgrid")
+                                    width=2, dash=(8, 3),
+                                    stipple=h_stipple, tags="vgrid")
 
-        # Panel index labels
+        # Panel index labels + size display
         rows = len(self.h_lines) - 1
         cols = len(self.v_lines) - 1
         if rows > 0 and cols > 0:
             fsz = max(8, int(13 * self.scale))
+            fsz_sm = max(7, int(9 * self.scale))
             for r in range(rows):
                 for ci in range(cols):
                     x1 = int(self.v_lines[ci] * self.scale)
@@ -958,13 +1130,38 @@ class GridCutterApp:
                     y2 = int(self.h_lines[r + 1] * self.scale)
                     cx = (x1 + x2) // 2
                     cy = (y1 + y2) // 2
-                    idx = r * cols + ci + 1
-                    self.canvas.create_text(
-                        cx + 1, cy + 1, text=str(idx), fill="#000000",
-                        font=("Segoe UI", fsz, "bold"))
-                    self.canvas.create_text(
-                        cx, cy, text=str(idx), fill=C["yellow"],
-                        font=("Segoe UI", fsz, "bold"))
+
+                    if self._show_numbers:
+                        idx = r * cols + ci + 1
+                        self.canvas.create_text(
+                            cx + 1, cy + 1, text=str(idx),
+                            fill="#000000",
+                            font=("Segoe UI", fsz, "bold"))
+                        self.canvas.create_text(
+                            cx, cy, text=str(idx),
+                            fill=C["yellow"],
+                            font=("Segoe UI", fsz, "bold"))
+
+                    if self._show_panel_size:
+                        pw = self.v_lines[ci + 1] - self.v_lines[ci]
+                        ph = self.h_lines[r + 1] - self.h_lines[r]
+                        size_text = f"{pw}×{ph}"
+                        offset_y = fsz + 4 if self._show_numbers else 0
+                        self.canvas.create_text(
+                            cx + 1, cy + offset_y + 1,
+                            text=size_text, fill="#000000",
+                            font=("Segoe UI", fsz_sm))
+                        self.canvas.create_text(
+                            cx, cy + offset_y,
+                            text=size_text, fill=C["green"],
+                            font=("Segoe UI", fsz_sm))
+
+        # Grid lock indicator
+        if self._grid_locked:
+            self.canvas.create_text(
+                nw - 8, 8, anchor=tk.NE, text="🔒",
+                fill=C["yellow"],
+                font=("Segoe UI", 12, "bold"), tags="lock_icon")
 
         # Mode hint overlay
         if self.mode != MODE_NORMAL:
@@ -1000,6 +1197,8 @@ class GridCutterApp:
 
     def _canvas_press(self, event: tk.Event) -> None:
         if self.img_cv is None:
+            return
+        if self._grid_locked:
             return
         ix, iy = self._img_xy(event.x, event.y)
         ih, iw = self.img_cv.shape[:2]
@@ -1048,6 +1247,8 @@ class GridCutterApp:
     def _canvas_right(self, event: tk.Event) -> None:
         if self.img_cv is None:
             return
+        if self._grid_locked:
+            return
         ix, iy = self._img_xy(event.x, event.y)
         hit = self._nearest_line(ix, iy, px=16)
         if hit:
@@ -1058,6 +1259,227 @@ class GridCutterApp:
             self._render()
 
     # ── Panel Preview (F9) ────────────────────────────────────────────
+
+    # ── Grid Templates (F16) ──────────────────────────────────────────
+
+    def _apply_template(self, rows: int, cols: int) -> None:
+        """Apply an even NxM grid template over the current image."""
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        if self._grid_locked:
+            messagebox.showinfo("", t("locked_warn"))
+            return
+        self._push_undo()
+        ih, iw = self.img_cv.shape[:2]
+        self.h_lines = [int(ih * i / rows) for i in range(rows + 1)]
+        self.v_lines = [int(iw * i / cols) for i in range(cols + 1)]
+        self._update_grid_info()
+        self._render()
+        self.info_var.set(t("grid_template") + f" {rows}×{cols}")
+
+    def _on_template_select(self, _event: object = None) -> None:
+        """Handle grid template combobox selection."""
+        key = self._tpl_combo_var.get()
+        if key in GRID_TEMPLATES:
+            rows, cols = GRID_TEMPLATES[key]
+            self._apply_template(rows, cols)
+
+    # ── Custom NxM Grid (F17) ─────────────────────────────────────────
+
+    def _custom_grid(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        if self._grid_locked:
+            messagebox.showinfo("", t("locked_warn"))
+            return
+        rows = simpledialog.askinteger(
+            t("custom_grid"), t("custom_rows"),
+            parent=self.root, minvalue=1, maxvalue=20)
+        if rows is None:
+            return
+        cols = simpledialog.askinteger(
+            t("custom_grid"), t("custom_cols"),
+            parent=self.root, minvalue=1, maxvalue=20)
+        if cols is None:
+            return
+        self._apply_template(rows, cols)
+
+    # ── Image Flip (F18) ──────────────────────────────────────────────
+
+    def _flip_h(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        self._push_undo()
+        self.img_cv = cv2.flip(self.img_cv, 1)
+        self.img_pil = self.img_pil.transpose(
+            Image.Transpose.FLIP_LEFT_RIGHT)
+        # Mirror vertical lines
+        iw = self.img_cv.shape[1]
+        self.v_lines = sorted(iw - x for x in self.v_lines)
+        self._render()
+        self.info_var.set(t("flip_h"))
+
+    def _flip_v(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        self._push_undo()
+        self.img_cv = cv2.flip(self.img_cv, 0)
+        self.img_pil = self.img_pil.transpose(
+            Image.Transpose.FLIP_TOP_BOTTOM)
+        # Mirror horizontal lines
+        ih = self.img_cv.shape[0]
+        self.h_lines = sorted(ih - y for y in self.h_lines)
+        self._render()
+        self.info_var.set(t("flip_v"))
+
+    # ── Grid Lock (F19) ───────────────────────────────────────────────
+
+    def _toggle_grid_lock(self) -> None:
+        self._grid_locked = not self._grid_locked
+        label = t("grid_unlock") if self._grid_locked else t("grid_lock")
+        try:
+            self._btn_lock.configure(text=label)
+        except (AttributeError, tk.TclError):
+            pass
+        self._render()
+
+    # ── Panel Number Toggle (F20) ─────────────────────────────────────
+
+    def _toggle_numbers(self) -> None:
+        self._show_numbers = not self._show_numbers
+        try:
+            self._btn_numbers.configure(
+                text=t("hide_numbers") if self._show_numbers
+                else t("show_numbers"))
+        except (AttributeError, tk.TclError):
+            pass
+        self._render()
+
+    # ── Panel Size Display Toggle (F23) ───────────────────────────────
+
+    def _toggle_panel_size(self) -> None:
+        self._show_panel_size = self._panel_size_var.get()
+        self._render()
+
+    # ── Contact Sheet Export (F21) ────────────────────────────────────
+
+    def _export_contact_sheet(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        if len(self.h_lines) < 2 or len(self.v_lines) < 2:
+            messagebox.showwarning("", t("no_grid_warn"))
+            return
+
+        rows = len(self.h_lines) - 1
+        cols = len(self.v_lines) - 1
+        padding = self.padding_var.get()
+        thumb = 200
+        margin = 6
+
+        panels: list[Image.Image] = []
+        for r in range(rows):
+            for ci in range(cols):
+                y1 = max(0, self.h_lines[r] + padding)
+                y2 = max(y1 + 1, self.h_lines[r + 1] - padding)
+                x1 = max(0, self.v_lines[ci] + padding)
+                x2 = max(x1 + 1, self.v_lines[ci + 1] - padding)
+                bgr = self.img_cv[y1:y2, x1:x2]
+                if bgr.size == 0:
+                    continue
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                pil = Image.fromarray(rgb)
+                pil.thumbnail((thumb, thumb), Image.LANCZOS)
+                panels.append(pil)
+
+        if not panels:
+            return
+
+        cell_w = thumb + margin * 2
+        cell_h = thumb + margin * 2
+        sheet_w = cols * cell_w + margin
+        sheet_h = rows * cell_h + margin
+        sheet = Image.new("RGB", (sheet_w, sheet_h), color=(30, 30, 46))
+
+        for idx, pil in enumerate(panels):
+            r_idx, c_idx = divmod(idx, cols)
+            x = margin + c_idx * cell_w + (cell_w - pil.width) // 2
+            y = margin + r_idx * cell_h + (cell_h - pil.height) // 2
+            sheet.paste(pil, (x, y))
+
+        default = self._default_output_dir()
+        path = filedialog.asksaveasfilename(
+            title=t("contact_sheet"),
+            initialdir=default,
+            defaultextension=".png",
+            filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg")])
+        if not path:
+            return
+        sheet.save(path)
+        messagebox.showinfo("", t("contact_done"))
+        self.info_var.set(t("contact_done"))
+
+    # ── Grid Opacity Control (F22) ────────────────────────────────────
+
+    def _on_opacity(self, val: str) -> None:
+        self._grid_opacity = float(val)
+        try:
+            self._opacity_lbl.config(
+                text=f"{self._grid_opacity * 100:.0f}%")
+        except (AttributeError, tk.TclError):
+            pass
+        self._render()
+
+    # ── Auto-Trim Whitespace (F24) ────────────────────────────────────
+
+    def _auto_trim(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        gray = cv2.cvtColor(self.img_cv, cv2.COLOR_BGR2GRAY)
+        _, bw = cv2.threshold(gray, 245, 255, cv2.THRESH_BINARY_INV)
+        coords = cv2.findNonZero(bw)
+        if coords is None:
+            return
+        x, y, w, h = cv2.boundingRect(coords)
+        if w < 10 or h < 10:
+            return
+        self._push_undo()
+        self.img_cv = self.img_cv[y:y + h, x:x + w].copy()
+        rgb = cv2.cvtColor(self.img_cv, cv2.COLOR_BGR2RGB)
+        self.img_pil = Image.fromarray(rgb)
+        # Recalculate grid lines that still fall within bounds
+        self.h_lines = [
+            hy - y for hy in self.h_lines if y < hy < y + h]
+        self.v_lines = [
+            vx - x for vx in self.v_lines if x < vx < x + w]
+        self._update_grid_info()
+        self._fit_to_canvas()
+        self.info_var.set(t("trim_done"))
+
+    # ── Quick Ratio Templates (F25) ───────────────────────────────────
+
+    def _on_ratio_select(self, _event: object = None) -> None:
+        """Apply a ratio-based grid template."""
+        key = self._ratio_combo_var.get()
+        if key not in RATIO_TEMPLATES or self.img_cv is None:
+            return
+        if self._grid_locked:
+            messagebox.showinfo("", t("locked_warn"))
+            return
+        rows, w_part, h_part = RATIO_TEMPLATES[key]
+        ih, iw = self.img_cv.shape[:2]
+        # cols chosen so each panel ≈ w_part:h_part
+        panel_h = ih / rows
+        ideal_pw = panel_h * (w_part / h_part)
+        cols = max(1, round(iw / ideal_pw))
+        self._apply_template(rows, cols)
+
+    # ── (end v3.0 feature methods) ────────────────────────────────────
 
     def _show_preview(self) -> None:
         if self.img_cv is None:

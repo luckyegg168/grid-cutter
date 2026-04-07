@@ -1,4 +1,4 @@
-# GridCutter — Specification (v2)
+# GridCutter — Specification (v3)
 
 ## Overview
 A Python desktop GUI app that auto-detects grid/border lines in comic panels,
@@ -125,35 +125,96 @@ Parameters exposed in UI:
 
 ---
 
-## UI Layout (v2)
+## New Features (v3)
+
+### F16 — Grid Templates
+- Predefined 1×1, 2×2, 3×3, 4×4, 5×5, 6×6 even-grid presets
+- Combobox dropdown in sidebar for quick application
+- Evenly divides image width and height
+- Respects grid lock state (F19)
+
+### F17 — Custom NxM Grid
+- Dialog to enter arbitrary rows × columns (1–20 each)
+- Calls the same template engine as F16
+- Button in sidebar below template dropdown
+
+### F18 — Image Flip (Horizontal / Vertical)
+- Toolbar buttons for horizontal and vertical flip
+- Grid lines are mirrored along the relevant axis after flip
+- Both OpenCV array and PIL Image are transformed together
+
+### F19 — Grid Line Lock / Unlock
+- Toggle button in toolbar + Ctrl+L shortcut
+- When locked: auto-detect, clear, add, drag, and right-click delete are blocked
+- Visual 🔒 indicator on the canvas when locked
+- Prevents accidental grid edits during review
+
+### F20 — Panel Number Toggle
+- Toolbar button + Ctrl+N shortcut to show/hide panel index labels
+- When hidden, only grid lines and size overlays are drawn
+- Useful for cleaner screenshots or when overlays are distracting
+
+### F21 — Contact Sheet Export
+- Generates a single overview image of all panels thumbnailed in grid layout
+- 200px thumbnails with margins, dark background
+- Save dialog for PNG / JPEG output
+- Great for quick reference or client review
+
+### F22 — Grid Opacity Control
+- Sidebar slider (10–100%) controlling grid line visibility
+- Low opacity uses stipple pattern for translucent lines
+- Default: 100% (fully opaque)
+
+### F23 — Panel Size Display
+- Checkbox in sidebar to toggle pixel-dimensions overlay per panel
+- Shows "{W}×{H}" text below the panel number
+- Displayed in green with shadow for readability
+
+### F24 — Auto-Trim Whitespace
+- One-click toolbar button to remove surrounding white/empty borders
+- Uses 245 brightness threshold for near-white detection
+- Grid lines are repositioned to match the trimmed image
+- Lines falling outside the new bounds are removed
+
+### F25 — Quick Ratio Templates (16:9, 4:3, 3:2)
+- Sidebar combobox with common aspect-ratio presets
+- Calculates optimal rows/cols to fit selected ratio in the image
+- Uses the same template engine as F16/F17
+
+---
+
+## UI Layout (v3)
 ```
-┌──────────────────────────────────────────────────────────────────────────┐
-│ [Open Image] [Open Folder] | [Detect] [Clear] | [+H] [+V] |           │
-│ [Undo] [Redo] | [Rotate] [Preview] | [Cut&Save] [Batch] | [Theme]     │
-├──────────────┬───────────────────────────────────────────────────────────┤
-│ SETTINGS     │                                                           │
-│ Min Panel    │         Canvas (image + grid overlay)                     │
-│ Zoom         │                                                           │
-│ Padding      │                                                           │
-│──────────────│                                                           │
-│ OUTPUT       │                                                           │
-│ ○ Sequential │                                                           │
-│ ○ Row_Col    │                                                           │
-│ Format: PNG  │                                                           │
-│──────────────│                                                           │
-│ GRID INFO    │                                                           │
-│ 3 rows×4 cols│                                                           │
-│ = 12 panels  │                                                           │
-│──────────────│                                                           │
-│ Shortcuts    │                                                           │
-│──────────────│                                                           │
-│ RECENT FILES │                                                           │
-│ · image1.png │                                                           │
-│──────────────│                                                           │
-│ FILES        │                                                           │
-│ image1.png   │                                                           │
-│ image2.png ▶ │                                                           │
-└──────────────┴───────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│ [Open] [Folder] | [Detect] [Clear] | [+H] [+V] | [Undo] [Redo] | [Rotate]       │
+│ [Preview] | [Cut] [Batch] | [FlipH] [FlipV] | [Lock] [Numbers] |                 │
+│ [ContactSheet] [Trim] | [Theme]                          ● Mode   Status →        │
+├──────────────┬─────────────────────────────────────────────────────────────────────┤
+│ SETTINGS     │                                                                     │
+│ Min Panel    │         Canvas (image + grid + numbers + sizes)                     │
+│ Zoom         │                                                                     │
+│ Padding      │                                             🔒 (if locked)          │
+│──────────────│                                                                     │
+│ TEMPLATES    │                                                                     │
+│ [▼ 3×3     ]│                                                                     │
+│ [Custom NxM] │                                                                     │
+│──────────────│                                                                     │
+│ RATIOS       │                                                                     │
+│ [▼ 16:9    ]│                                                                     │
+│──────────────│                                                                     │
+│ Grid Opacity │                                                                     │
+│ ☑ Panel Size │                                                                     │
+│──────────────│                                                                     │
+│ OUTPUT       │                                                                     │
+│ ○ Sequential │                                                                     │
+│ ○ Row_Col    │                                                                     │
+│ Format: PNG  │                                                                     │
+│──────────────│                                                                     │
+│ GRID INFO    │                                                                     │
+│ SHORTCUTS    │                                                                     │
+│ RECENT FILES │                                                                     │
+│ FILES        │                                                                     │
+└──────────────┴─────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -168,19 +229,19 @@ Parameters exposed in UI:
 
 ## Dev Tools
 - `ruff` — linting and import sorting
-- `pytest` — unit testing (23 tests covering detector, i18n, recent files, themes)
+- `pytest` — unit testing (38 tests covering detector, i18n, recent files, themes, templates, flip, trim, contact sheet)
 
 ## File Structure
 ```
 D:\cutter\
-├── grid_cutter.py         # single-file application (~900 lines)
+├── grid_cutter.py         # single-file application (~1500 lines)
 ├── pyproject.toml          # project metadata + ruff + pytest config
 ├── requirements.txt        # runtime dependencies
 ├── SPEC.md                 # this file
 ├── readme.md               # user-facing documentation
 ├── tests/
 │   ├── __init__.py
-│   └── test_grid_cutter.py # 23 unit tests
+│   └── test_grid_cutter.py # 38 unit tests
 └── images/                 # sample input images
     ├── dd1/
     ├── dinosaug/
