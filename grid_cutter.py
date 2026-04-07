@@ -2,7 +2,7 @@
 GridCutter — 漫畫 / 分鏡面板切割工具
 Auto-detects grid lines and cuts images into individually-numbered panels.
 
-Features (v3.0):
+Features (v4.0):
   F1  Image Loading (file / folder / drag-drop)
   F2  Auto Grid Detection
   F3  Interactive Grid Editor
@@ -28,6 +28,16 @@ Features (v3.0):
   F23 Panel Size Display
   F24 Auto-Trim Whitespace
   F25 Quick Ratio Templates (16:9, 4:3, 3:2)
+  F26 Cursor Hover Feedback (hand icon on grid lines)
+  F27 Grid Line Style Customisation (solid / dashed / dotted / dash-dot)
+  F28 Grid Line Color Picker
+  F29 Keyboard Arrow Nudge (±1 px fine-tune)
+  F30 Batch Progress Bar
+  F31 Image Info Display (dimensions, file size, depth)
+  F32 Mirror Grid Mode (symmetric line placement)
+  F33 Grid Snap to Center / Thirds
+  F34 Export with JSON Metadata Manifest
+  F35 Quick File Navigation (first / prev / next / last)
 """
 
 from __future__ import annotations
@@ -37,7 +47,7 @@ import os
 import tkinter as tk
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
@@ -49,7 +59,7 @@ from PIL import Image, ImageTk
 
 STRINGS: dict[str, dict[str, str]] = {
     "zh-TW": {
-        "title":            "GridCutter — 面板切割工具 v2",
+        "title":            "GridCutter — 面板切割工具 v4",
         "open_image":       "📂 開啟圖片",
         "open_folder":      "📁 開啟資料夾",
         "auto_detect":      "🔍 自動偵測",
@@ -129,9 +139,34 @@ STRINGS: dict[str, dict[str, str]] = {
         "ratio_16_9":       "16:9 (3行)",
         "ratio_4_3":        "4:3 (3行)",
         "ratio_3_2":        "3:2 (3行)",
+        # v4.0
+        "line_style":       "格線樣式",
+        "style_solid":      "實線",
+        "style_dashed":     "虛線",
+        "style_dotted":     "點線",
+        "style_dashdot":    "點劃線",
+        "line_width":       "格線寬度",
+        "line_color_h":     "水平線顏色",
+        "line_color_v":     "垂直線顏色",
+        "nudge_hint":       "方向鍵微調格線 ±1px",
+        "batch_progress":   "批次進度",
+        "image_info":       "圖片資訊",
+        "img_info_fmt":     "{w}×{h} px · {depth} · {size}",
+        "mirror_mode":      "鏡像模式",
+        "mirror_on":        "🪞 鏡像 ON",
+        "mirror_off":       "🪞 鏡像 OFF",
+        "snap_center":      "吸附中心/三分線",
+        "snap_on":          "📐 吸附 ON",
+        "snap_off":         "📐 吸附 OFF",
+        "export_metadata":  "匯出 JSON 中繼資料",
+        "metadata_done":    "已匯出中繼資料 → {path}",
+        "nav_first":        "⏮ 首張",
+        "nav_prev":         "◀ 上一張",
+        "nav_next":         "▶ 下一張",
+        "nav_last":         "⏭ 末張",
     },
     "en": {
-        "title":            "GridCutter — Panel Splitter v2",
+        "title":            "GridCutter — Panel Splitter v4",
         "open_image":       "📂 Open Image",
         "open_folder":      "📁 Open Folder",
         "auto_detect":      "🔍 Auto-Detect",
@@ -211,6 +246,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "ratio_16_9":       "16:9 (3 rows)",
         "ratio_4_3":        "4:3 (3 rows)",
         "ratio_3_2":        "3:2 (3 rows)",
+        # v4.0
+        "line_style":       "Line Style",
+        "style_solid":      "Solid",
+        "style_dashed":     "Dashed",
+        "style_dotted":     "Dotted",
+        "style_dashdot":    "Dash-Dot",
+        "line_width":       "Line Width",
+        "line_color_h":     "H-Line Color",
+        "line_color_v":     "V-Line Color",
+        "nudge_hint":       "Arrow keys nudge line ±1px",
+        "batch_progress":   "Batch Progress",
+        "image_info":       "Image Info",
+        "img_info_fmt":     "{w}×{h} px · {depth} · {size}",
+        "mirror_mode":      "Mirror Mode",
+        "mirror_on":        "🪞 Mirror ON",
+        "mirror_off":       "🪞 Mirror OFF",
+        "snap_center":      "Snap to Center/Thirds",
+        "snap_on":          "📐 Snap ON",
+        "snap_off":         "📐 Snap OFF",
+        "export_metadata":  "Export JSON Metadata",
+        "metadata_done":    "Metadata saved → {path}",
+        "nav_first":        "⏮ First",
+        "nav_prev":         "◀ Prev",
+        "nav_next":         "▶ Next",
+        "nav_last":         "⏭ Last",
     },
 }
 
@@ -392,6 +452,17 @@ MODE_ADD_H = "add_h"
 MODE_ADD_V = "add_v"
 
 # ─────────────────────────────────────────────────────────────────────
+#  Grid line style presets  (F27)
+# ─────────────────────────────────────────────────────────────────────
+
+LINE_STYLES: dict[str, tuple[int, ...] | str] = {
+    "style_solid":   "",          # no dash → solid
+    "style_dashed":  (8, 3),
+    "style_dotted":  (2, 3),
+    "style_dashdot": (8, 3, 2, 3),
+}
+
+# ─────────────────────────────────────────────────────────────────────
 #  Grid template presets  (F16)
 # ─────────────────────────────────────────────────────────────────────
 
@@ -466,6 +537,15 @@ class GridCutterApp:
         self._grid_opacity: float = 1.0        # F22
         self._show_panel_size: bool = False    # F23
 
+        # v4.0 state
+        self._line_style: str = "style_dashed"   # F27
+        self._line_width: int = 2                 # F27
+        self._color_h: str = ""                   # F28 (empty = theme)
+        self._color_v: str = ""                   # F28 (empty = theme)
+        self._mirror_mode: bool = False           # F32
+        self._snap_enabled: bool = False          # F33
+        self._last_hit: tuple[str, int] | None = None  # F29 (arrow nudge)
+
         self.root.configure(bg=self.C["bg"])
         self._apply_style()
         self._build_ui()
@@ -518,6 +598,15 @@ class GridCutterApp:
         bind("<Control-L>", lambda _: self._toggle_grid_lock())
         bind("<Control-n>", lambda _: self._toggle_numbers())
         bind("<Control-N>", lambda _: self._toggle_numbers())
+        # v4.0 shortcuts
+        bind("<Left>", lambda _: self._nudge_line(-1))
+        bind("<Right>", lambda _: self._nudge_line(1))
+        bind("<Up>", lambda _: self._nudge_line(-1))
+        bind("<Down>", lambda _: self._nudge_line(1))
+        bind("<m>", lambda _: self._toggle_mirror())
+        bind("<M>", lambda _: self._toggle_mirror())
+        bind("<g>", lambda _: self._toggle_snap())
+        bind("<G>", lambda _: self._toggle_snap())
 
     # ── Tk style ──────────────────────────────────────────────────────
 
@@ -622,6 +711,9 @@ class GridCutterApp:
         divider()
         tb(t("contact_sheet"), self._export_contact_sheet)
         tb(t("auto_trim"), self._auto_trim)
+        divider()
+        self._btn_mirror = tb(t("mirror_off"), self._toggle_mirror)
+        self._btn_snap = tb(t("snap_off"), self._toggle_snap)
         divider()
         tb(t("theme_toggle"), self._toggle_theme)
 
@@ -771,6 +863,45 @@ class GridCutterApp:
 
         self._sep(sb)
 
+        # ── Grid Line Style (F27) ──
+        tk.Label(sb, text=t("line_style"), bg=C["sidebar"], fg=C["sub"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     anchor=tk.W, padx=12, pady=(2, 2))
+        style_values = list(LINE_STYLES.keys())
+        self._line_style_var = tk.StringVar(value=self._line_style)
+        self._style_combo = ttk.Combobox(
+            sb, textvariable=self._line_style_var, values=style_values,
+            state="readonly", width=14)
+        self._style_combo.pack(anchor=tk.W, padx=12, pady=2)
+        self._style_combo.bind("<<ComboboxSelected>>",
+                               self._on_line_style_change)
+
+        # Line Width (F27)
+        self._lbl(sb, "line_width")
+        self._line_width_var = tk.IntVar(value=self._line_width)
+        lw_row = self._slider_row(sb, self._line_width_var, 1, 5,
+                                  cmd=self._on_line_width_change)
+        self._lw_lbl = tk.Label(lw_row, text=f"{self._line_width}px",
+                                bg=C["sidebar"], fg=C["blue"],
+                                font=("Segoe UI", 9), width=6)
+        self._lw_lbl.pack(side=tk.LEFT)
+
+        # Line Color (F28)
+        color_row = tk.Frame(sb, bg=C["sidebar"])
+        color_row.pack(fill=tk.X, padx=12, pady=2)
+        self._btn_color_h = tk.Button(
+            color_row, text=t("line_color_h"), bg=C["red"], fg="#ffffff",
+            font=("Segoe UI", 8), relief="flat", padx=4,
+            command=self._pick_color_h)
+        self._btn_color_h.pack(side=tk.LEFT, padx=(0, 4))
+        self._btn_color_v = tk.Button(
+            color_row, text=t("line_color_v"), bg=C["cyan"], fg="#000000",
+            font=("Segoe UI", 8), relief="flat", padx=4,
+            command=self._pick_color_v)
+        self._btn_color_v.pack(side=tk.LEFT)
+
+        self._sep(sb)
+
         # ── Output ──
         tk.Label(sb, text=t("output"), bg=C["sidebar"], fg=C["sub"],
                  font=("Segoe UI", 9, "bold")).pack(
@@ -804,6 +935,17 @@ class GridCutterApp:
 
         self._sep(sb)
 
+        # ── Image Info (F31) ──
+        tk.Label(sb, text=t("image_info"), bg=C["sidebar"], fg=C["sub"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     anchor=tk.W, padx=12, pady=(2, 2))
+        self._img_info_var = tk.StringVar(value="—")
+        tk.Label(sb, textvariable=self._img_info_var, bg=C["sidebar"],
+                 fg=C["text"], font=("Segoe UI", 9), justify=tk.LEFT,
+                 wraplength=200).pack(anchor=tk.W, padx=12)
+
+        self._sep(sb)
+
         # ── Hints (F10) ──
         tk.Label(sb, text=t("shortcuts_hint"), bg=C["sidebar"], fg=C["sub"],
                  font=("Segoe UI", 8), justify=tk.LEFT).pack(
@@ -825,6 +967,21 @@ class GridCutterApp:
         tk.Label(sb, text=t("files"), bg=C["sidebar"], fg=C["sub"],
                  font=("Segoe UI", 9, "bold")).pack(
                      anchor=tk.W, padx=12, pady=(2, 2))
+
+        # Navigation buttons (F35)
+        nav_row = tk.Frame(sb, bg=C["sidebar"])
+        nav_row.pack(fill=tk.X, padx=8, pady=2)
+        for nav_key, nav_cmd in [
+            ("nav_first", self._nav_first),
+            ("nav_prev", self._nav_prev),
+            ("nav_next", self._nav_next),
+            ("nav_last", self._nav_last),
+        ]:
+            tk.Button(nav_row, text=t(nav_key), bg=C["surface"],
+                      fg=C["text"], font=("Segoe UI", 7), relief="flat",
+                      padx=2, command=nav_cmd).pack(
+                          side=tk.LEFT, padx=1)
+
         lf = tk.Frame(sb, bg=C["sidebar"])
         lf.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
         vscr = ttk.Scrollbar(lf)
@@ -888,6 +1045,7 @@ class GridCutterApp:
         self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
         self.canvas.bind("<ButtonPress-3>", self._canvas_right)
         self.canvas.bind("<MouseWheel>", self._mousewheel)
+        self.canvas.bind("<Motion>", self._canvas_motion)        # F26
         self.canvas.bind("<Configure>", lambda _: self._fit_to_canvas())
 
         # Drag-and-drop (F13)
@@ -973,6 +1131,9 @@ class GridCutterApp:
         self._recent = add_recent(path, self._recent)
         save_recent(self._recent)
         self._refresh_recent_ui()
+
+        # F31: Update image info display
+        self._update_image_info()
 
     # ── Image rotation (F7) ───────────────────────────────────────────
 
@@ -1104,17 +1265,25 @@ class GridCutterApp:
 
         # H lines (with opacity via stipple)
         h_stipple = "" if self._grid_opacity >= 0.9 else "gray50"
+        dash_val = LINE_STYLES.get(self._line_style, (8, 3))
+        lw = self._line_width
+        color_h = self._color_h or C["red"]
+        color_v = self._color_v or C["cyan"]
         for hy in self.h_lines:
             y = int(hy * self.scale)
-            self.canvas.create_line(0, y, nw, y, fill=C["red"],
-                                    width=2, dash=(8, 3),
-                                    stipple=h_stipple, tags="hgrid")
+            kw: dict[str, object] = dict(
+                fill=color_h, width=lw, stipple=h_stipple, tags="hgrid")
+            if dash_val:
+                kw["dash"] = dash_val
+            self.canvas.create_line(0, y, nw, y, **kw)
         # V lines
         for vx in self.v_lines:
             x = int(vx * self.scale)
-            self.canvas.create_line(x, 0, x, nh, fill=C["cyan"],
-                                    width=2, dash=(8, 3),
-                                    stipple=h_stipple, tags="vgrid")
+            kw2: dict[str, object] = dict(
+                fill=color_v, width=lw, stipple=h_stipple, tags="vgrid")
+            if dash_val:
+                kw2["dash"] = dash_val
+            self.canvas.create_line(x, 0, x, nh, **kw2)
 
         # Panel index labels + size display
         rows = len(self.h_lines) - 1
@@ -1207,6 +1376,11 @@ class GridCutterApp:
             self._push_undo()
             pos = max(0, min(ih - 1, iy))
             self.h_lines.append(pos)
+            # F32: mirror mode — add symmetric partner
+            if self._mirror_mode:
+                mirror_pos = ih - 1 - pos
+                if mirror_pos not in self.h_lines:
+                    self.h_lines.append(mirror_pos)
             self.h_lines.sort()
             self._update_grid_info()
             self._render()
@@ -1216,6 +1390,11 @@ class GridCutterApp:
             self._push_undo()
             pos = max(0, min(iw - 1, ix))
             self.v_lines.append(pos)
+            # F32: mirror mode — add symmetric partner
+            if self._mirror_mode:
+                mirror_pos = iw - 1 - pos
+                if mirror_pos not in self.v_lines:
+                    self.v_lines.append(mirror_pos)
             self.v_lines.sort()
             self._update_grid_info()
             self._render()
@@ -1225,6 +1404,7 @@ class GridCutterApp:
         if hit:
             self._push_undo()
         self.drag_info = hit
+        self._last_hit = hit  # F29: remember for arrow nudge
 
     def _canvas_drag(self, event: tk.Event) -> None:
         if self.drag_info is None or self.img_cv is None:
@@ -1233,16 +1413,51 @@ class GridCutterApp:
         ix, iy = self._img_xy(event.x, event.y)
         axis, idx = self.drag_info
         if axis == "h":
-            self.h_lines[idx] = max(0, min(ih - 1, iy))
+            pos = max(0, min(ih - 1, iy))
+            pos = self._apply_snap(pos, ih)  # F33
+            self.h_lines[idx] = pos
             self.h_lines.sort()
         else:
-            self.v_lines[idx] = max(0, min(iw - 1, ix))
+            pos = max(0, min(iw - 1, ix))
+            pos = self._apply_snap(pos, iw)  # F33
+            self.v_lines[idx] = pos
             self.v_lines.sort()
         self._update_grid_info()
         self._render()
 
     def _canvas_release(self, _event: tk.Event) -> None:
         self.drag_info = None
+
+    def _canvas_motion(self, event: tk.Event) -> None:
+        """F26: Change cursor to hand when hovering near a grid line."""
+        if self.img_cv is None or self._grid_locked:
+            return
+        if self.mode != MODE_NORMAL:
+            return
+        ix, iy = self._img_xy(event.x, event.y)
+        hit = self._nearest_line(ix, iy)
+        self.canvas.config(cursor="fleur" if hit else "crosshair")
+
+    # ── Arrow Nudge (F29) ─────────────────────────────────────────────
+
+    def _nudge_line(self, delta: int) -> None:
+        """Nudge the last-interacted grid line by delta pixels."""
+        if self.img_cv is None or self._grid_locked:
+            return
+        hit = self._last_hit
+        if hit is None:
+            return
+        axis, idx = hit
+        self._push_undo()
+        ih, iw = self.img_cv.shape[:2]
+        if axis == "h" and 0 <= idx < len(self.h_lines):
+            self.h_lines[idx] = max(0, min(ih - 1, self.h_lines[idx] + delta))
+            self.h_lines.sort()
+        elif axis == "v" and 0 <= idx < len(self.v_lines):
+            self.v_lines[idx] = max(0, min(iw - 1, self.v_lines[idx] + delta))
+            self.v_lines.sort()
+        self._update_grid_info()
+        self._render()
 
     def _canvas_right(self, event: tk.Event) -> None:
         if self.img_cv is None:
@@ -1481,6 +1696,178 @@ class GridCutterApp:
 
     # ── (end v3.0 feature methods) ────────────────────────────────────
 
+    # ── Grid Line Style (F27) ─────────────────────────────────────────
+
+    def _on_line_style_change(self, _event: object = None) -> None:
+        self._line_style = self._line_style_var.get()
+        self._render()
+
+    def _on_line_width_change(self, val: str) -> None:
+        self._line_width = int(float(val))
+        try:
+            self._lw_lbl.config(text=f"{self._line_width}px")
+        except (AttributeError, tk.TclError):
+            pass
+        self._render()
+
+    # ── Grid Line Color Picker (F28) ──────────────────────────────────
+
+    def _pick_color_h(self) -> None:
+        color = colorchooser.askcolor(
+            initialcolor=self._color_h or self.C["red"],
+            title=t("line_color_h"))
+        if color[1]:
+            self._color_h = color[1]
+            try:
+                self._btn_color_h.config(bg=self._color_h)
+            except (AttributeError, tk.TclError):
+                pass
+            self._render()
+
+    def _pick_color_v(self) -> None:
+        color = colorchooser.askcolor(
+            initialcolor=self._color_v or self.C["cyan"],
+            title=t("line_color_v"))
+        if color[1]:
+            self._color_v = color[1]
+            try:
+                self._btn_color_v.config(bg=self._color_v)
+            except (AttributeError, tk.TclError):
+                pass
+            self._render()
+
+    # ── Mirror Grid Mode (F32) ────────────────────────────────────────
+
+    def _toggle_mirror(self) -> None:
+        self._mirror_mode = not self._mirror_mode
+        label = t("mirror_on") if self._mirror_mode else t("mirror_off")
+        try:
+            self._btn_mirror.configure(text=label)
+        except (AttributeError, tk.TclError):
+            pass
+
+    # ── Grid Snap (F33) ───────────────────────────────────────────────
+
+    def _toggle_snap(self) -> None:
+        self._snap_enabled = not self._snap_enabled
+        label = t("snap_on") if self._snap_enabled else t("snap_off")
+        try:
+            self._btn_snap.configure(text=label)
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _apply_snap(self, pos: int, dimension: int) -> int:
+        """Snap pos to center or thirds if within threshold (5% of dim)."""
+        if not self._snap_enabled:
+            return pos
+        threshold = max(5, dimension // 20)
+        snap_points = [dimension // 3, dimension // 2,
+                       dimension * 2 // 3]
+        for sp in snap_points:
+            if abs(pos - sp) < threshold:
+                return sp
+        return pos
+
+    # ── Image Info (F31) ──────────────────────────────────────────────
+
+    def _update_image_info(self) -> None:
+        """Update image info display in sidebar."""
+        if self.img_cv is None or self.current_path is None:
+            try:
+                self._img_info_var.set("—")
+            except (AttributeError, tk.TclError):
+                pass
+            return
+        h, w = self.img_cv.shape[:2]
+        depth = f"{self.img_cv.shape[2]}ch" if len(self.img_cv.shape) == 3 else "gray"
+        try:
+            fsize = os.path.getsize(self.current_path)
+            if fsize >= 1_048_576:
+                size_str = f"{fsize / 1_048_576:.1f} MB"
+            else:
+                size_str = f"{fsize / 1024:.0f} KB"
+        except OSError:
+            size_str = "?"
+        text = t("img_info_fmt", w=w, h=h, depth=depth, size=size_str)
+        try:
+            self._img_info_var.set(text)
+        except (AttributeError, tk.TclError):
+            pass
+
+    # ── Export Metadata (F34) ─────────────────────────────────────────
+
+    def _export_metadata(self, out_dir: str, stem: str) -> None:
+        """Save a JSON manifest alongside cut panels."""
+        rows = len(self.h_lines) - 1
+        cols = len(self.v_lines) - 1
+        padding = self.padding_var.get()
+        panels = []
+        for r in range(rows):
+            for ci in range(cols):
+                y1 = max(0, self.h_lines[r] + padding)
+                y2 = self.h_lines[r + 1] - padding
+                x1 = max(0, self.v_lines[ci] + padding)
+                x2 = self.v_lines[ci + 1] - padding
+                idx = r * cols + ci + 1
+                panels.append({
+                    "index": idx,
+                    "row": r + 1,
+                    "col": ci + 1,
+                    "x1": x1, "y1": y1,
+                    "x2": x2, "y2": y2,
+                    "width": x2 - x1,
+                    "height": y2 - y1,
+                })
+        manifest = {
+            "source": self.current_path,
+            "grid": {"rows": rows, "cols": cols},
+            "padding": padding,
+            "panels": panels,
+        }
+        meta_path = os.path.join(out_dir, f"{stem}_metadata.json")
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+    # ── Quick Navigation (F35) ────────────────────────────────────────
+
+    def _nav_first(self) -> None:
+        if self.file_paths:
+            self.file_listbox.selection_clear(0, tk.END)
+            self.file_listbox.selection_set(0)
+            self.file_listbox.see(0)
+            self._load_image(self.file_paths[0])
+
+    def _nav_prev(self) -> None:
+        if not self.file_paths:
+            return
+        sel = self.file_listbox.curselection()
+        idx = (sel[0] - 1) if sel else 0
+        idx = max(0, idx)
+        self.file_listbox.selection_clear(0, tk.END)
+        self.file_listbox.selection_set(idx)
+        self.file_listbox.see(idx)
+        self._load_image(self.file_paths[idx])
+
+    def _nav_next(self) -> None:
+        if not self.file_paths:
+            return
+        sel = self.file_listbox.curselection()
+        idx = (sel[0] + 1) if sel else 0
+        idx = min(len(self.file_paths) - 1, idx)
+        self.file_listbox.selection_clear(0, tk.END)
+        self.file_listbox.selection_set(idx)
+        self.file_listbox.see(idx)
+        self._load_image(self.file_paths[idx])
+
+    def _nav_last(self) -> None:
+        if not self.file_paths:
+            return
+        idx = len(self.file_paths) - 1
+        self.file_listbox.selection_clear(0, tk.END)
+        self.file_listbox.selection_set(idx)
+        self.file_listbox.see(idx)
+        self._load_image(self.file_paths[idx])
+
     def _show_preview(self) -> None:
         if self.img_cv is None:
             messagebox.showwarning("", t("no_image_warn"))
@@ -1626,14 +2013,34 @@ class GridCutterApp:
         if not out_dir:
             return
         naming = self.naming_var.get()
+        total_files = len(self.file_paths)
+        # F30: progress bar
+        prog_win = tk.Toplevel(self.root)
+        prog_win.title(t("batch_progress"))
+        prog_win.geometry("360x80")
+        prog_win.resizable(False, False)
+        prog_lbl = ttk.Label(prog_win, text=f"0 / {total_files}")
+        prog_lbl.pack(pady=(10, 2))
+        prog_bar = ttk.Progressbar(
+            prog_win, maximum=total_files, mode="determinate")
+        prog_bar.pack(fill=tk.X, padx=20, pady=5)
+        prog_win.update()
+
         total, errors = 0, 0
-        for fpath in self.file_paths:
+        for i, fpath in enumerate(self.file_paths):
             img = cv2.imread(fpath)
             if img is None:
                 errors += 1
-                continue
-            total += self._cut_image(
-                img, Path(fpath).stem, out_dir, naming)
+            else:
+                stem = Path(fpath).stem
+                total += self._cut_image(img, stem, out_dir, naming)
+                # F34: export metadata per image
+                self._export_metadata(out_dir, stem)
+            prog_bar["value"] = i + 1
+            prog_lbl.config(text=f"{i + 1} / {total_files}")
+            prog_win.update()
+        prog_win.destroy()
+
         msg = t("batch_done", n=total)
         if errors:
             msg += t("batch_skip", n=errors)

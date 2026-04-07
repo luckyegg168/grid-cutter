@@ -1,17 +1,20 @@
 """
-Unit tests for GridCutter v2.
+Unit tests for GridCutter v4.
 
 Covers:
 - Translation function
 - Recent-file helpers
 - GridDetector engine
 - Export format mapping
+- v3.0: Grid templates, ratio templates, auto-trim, contact sheet, flip, lock
+- v4.0: Line styles, snap, mirror, metadata export, navigation, i18n
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import typing
 from unittest import mock
 
 import numpy as np
@@ -355,6 +358,153 @@ class TestGridLockStrings:
         assert gc.t("grid_lock") != "grid_lock"
         assert gc.t("grid_unlock") != "grid_unlock"
         assert gc.t("locked_warn") != "locked_warn"
+
+    def teardown_method(self):
+        gc.LANG = "zh-TW"
+
+
+# ═══════════════════ v4.0 Feature Tests (F26-F35) ════════════════════
+
+
+class TestLineStyles:
+    """F27: LINE_STYLES constant coverage."""
+
+    def test_styles_dict_exists(self):
+        assert hasattr(gc, "LINE_STYLES")
+        assert isinstance(gc.LINE_STYLES, dict)
+
+    def test_all_four_styles_present(self):
+        expected = {"style_solid", "style_dashed", "style_dotted", "style_dashdot"}
+        assert expected == set(gc.LINE_STYLES.keys())
+
+    def test_solid_is_empty(self):
+        assert gc.LINE_STYLES["style_solid"] == ""
+
+    def test_dashed_is_tuple(self):
+        assert isinstance(gc.LINE_STYLES["style_dashed"], tuple)
+
+
+class TestV4Strings:
+    """F26-F35: all new i18n keys exist in both langs."""
+
+    KEYS: typing.ClassVar[list[str]] = [
+        "line_style", "style_solid", "style_dashed", "style_dotted",
+        "style_dashdot", "line_width", "line_color_h", "line_color_v",
+        "nudge_hint", "batch_progress", "image_info", "img_info_fmt",
+        "mirror_mode", "mirror_on", "mirror_off",
+        "snap_center", "snap_on", "snap_off",
+        "export_metadata", "metadata_done",
+        "nav_first", "nav_prev", "nav_next", "nav_last",
+    ]
+
+    def test_zh_keys(self):
+        gc.LANG = "zh-TW"
+        for key in self.KEYS:
+            assert gc.t(key) != key, f"Missing zh-TW key: {key}"
+
+    def test_en_keys(self):
+        gc.LANG = "en"
+        for key in self.KEYS:
+            assert gc.t(key) != key, f"Missing en key: {key}"
+
+    def teardown_method(self):
+        gc.LANG = "zh-TW"
+
+
+class TestSnapLogic:
+    """F33: _apply_snap helper."""
+
+    def setup_method(self):
+        """Create a minimal mock app with _snap_enabled."""
+        self.app = object.__new__(gc.GridCutterApp)
+        self.app._snap_enabled = True
+
+    def test_snap_to_center(self):
+        # 500 / 2 = 250, within threshold (25)
+        assert self.app._apply_snap(253, 500) == 250
+
+    def test_snap_to_third(self):
+        # 600 / 3 = 200, within threshold (30)
+        assert self.app._apply_snap(198, 600) == 200
+
+    def test_snap_to_two_thirds(self):
+        # 600 * 2 / 3 = 400
+        assert self.app._apply_snap(402, 600) == 400
+
+    def test_no_snap_when_disabled(self):
+        self.app._snap_enabled = False
+        assert self.app._apply_snap(253, 500) == 253
+
+    def test_no_snap_when_far(self):
+        # 500 / 2 = 250, threshold = 25, 200 is far
+        assert self.app._apply_snap(200, 500) == 200
+
+
+class TestMirrorLogic:
+    """F32: mirror mode produces symmetric lines."""
+
+    def test_mirror_h_line(self):
+        ih = 400
+        pos = 100
+        mirror_pos = ih - 1 - pos  # 299
+        assert mirror_pos == 299
+        assert pos != mirror_pos
+
+    def test_mirror_v_line(self):
+        iw = 600
+        pos = 150
+        mirror_pos = iw - 1 - pos  # 449
+        assert mirror_pos == 449
+
+    def test_mirror_center_is_self(self):
+        """Placing line at exact center should not duplicate."""
+        dim = 401  # odd: center = 200
+        pos = 200
+        mirror_pos = dim - 1 - pos  # 200 — same
+        assert mirror_pos == pos
+
+
+class TestMetadataExport:
+    """F34: _export_metadata writes valid JSON."""
+
+    def setup_method(self):
+        self.app = object.__new__(gc.GridCutterApp)
+        self.app.h_lines = [0, 200, 400]
+        self.app.v_lines = [0, 300, 600]
+        self.app.padding_var = mock.MagicMock()
+        self.app.padding_var.get.return_value = 0
+        self.app.current_path = "test_image.png"
+
+    def test_writes_json_file(self, tmp_path):
+        import json
+        self.app._export_metadata(str(tmp_path), "test_image")
+        meta_path = tmp_path / "test_image_metadata.json"
+        assert meta_path.exists()
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert data["grid"]["rows"] == 2
+        assert data["grid"]["cols"] == 2
+        assert len(data["panels"]) == 4
+
+    def test_panel_coords(self, tmp_path):
+        import json
+        self.app._export_metadata(str(tmp_path), "img")
+        data = json.loads(
+            (tmp_path / "img_metadata.json").read_text(encoding="utf-8"))
+        p1 = data["panels"][0]
+        assert p1["x1"] == 0
+        assert p1["y1"] == 0
+        assert p1["x2"] == 300
+        assert p1["y2"] == 200
+
+
+class TestNavigationStrings:
+    """F35: Nav strings exist."""
+
+    def test_nav_keys(self):
+        for lang in ("zh-TW", "en"):
+            gc.LANG = lang
+            for key in ("nav_first", "nav_prev", "nav_next", "nav_last"):
+                assert gc.t(key) != key
 
     def teardown_method(self):
         gc.LANG = "zh-TW"

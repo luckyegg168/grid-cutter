@@ -1,4 +1,4 @@
-# GridCutter — Specification (v3)
+# GridCutter — Specification (v4)
 
 ## Overview
 A Python desktop GUI app that auto-detects grid/border lines in comic panels,
@@ -183,17 +183,94 @@ Parameters exposed in UI:
 
 ---
 
-## UI Layout (v3)
+## New Features (v4)
+
+### F26 — Cursor Hover Feedback
+- Cursor changes to hand (fleur) icon when hovering near a grid line
+- Returns to crosshair when moving away from lines
+- Only active in Normal mode; disabled when grid is locked
+- Provides intuitive visual feedback for draggable lines
+
+### F27 — Grid Line Style
+- Four line styles: Solid, Dashed, Dotted, Dash-Dot
+- Combobox selector in sidebar for switching styles
+- Line width slider (1–10 px) for custom thickness
+- All styles applied to both horizontal and vertical lines
+
+### F28 — Grid Line Color Picker
+- Independent color pickers for horizontal and vertical lines
+- Color buttons in sidebar showing current color preview
+- Default: red for horizontal, cyan for vertical
+- Uses system color-chooser dialog
+
+### F29 — Keyboard Arrow Nudge
+- Arrow keys (Up/Down/Left/Right) nudge the last-interacted grid line ±1 px
+- Fine-grained positioning for pixel-perfect grid alignment
+- Respects grid lock state and image bounds
+
+### F30 — Batch Progress Bar
+- Popup progress bar window during batch cut operations
+- Shows current file progress (e.g., "3 / 12")
+- Visual progress bar with determinate mode
+- Auto-closes when batch is complete
+
+### F31 — Image Info Display
+- Sidebar info panel showing loaded image details
+- Displays: width × height, color depth, file size
+- Auto-updates when switching between images
+- Shows "—" when no image is loaded
+
+### F32 — Mirror Grid Mode
+- Toggle button in toolbar + `M` key shortcut
+- When enabled, adding a grid line automatically places a mirror-symmetric partner
+- Horizontal lines mirror across image vertical center
+- Vertical lines mirror across image horizontal center
+- Useful for symmetrical layouts (character sheets, storyboards)
+
+### F33 — Grid Snap to Center/Thirds
+- Toggle button in toolbar + `G` key shortcut
+- When dragging a grid line, snaps to 1/3, 1/2, 2/3 positions
+- Snap threshold: 5% of dimension
+- Follows compositional guides (rule of thirds, center)
+
+### F34 — Export with JSON Metadata
+- Generates `{stem}_metadata.json` alongside cut panels during batch export
+- Contains: source path, grid dimensions, panel coordinates and sizes
+- Machine-readable manifest for downstream automation
+- Exported automatically during batch cut
+
+### F35 — Quick File Navigation
+- First / Prev / Next / Last navigation buttons in sidebar
+- Enables rapid cycling through loaded files
+- Updates file list selection and loads corresponding image
+
+---
+
+## Keyboard Shortcuts (v4 additions)
+| Shortcut | Action |
+|----------|--------|
+| ↑ ↓ ← → | Nudge last-touched grid line ±1 px |
+| M | Toggle mirror mode |
+| G | Toggle grid snap |
+
+---
+
+## UI Layout (v4)
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────┐
 │ [Open] [Folder] | [Detect] [Clear] | [+H] [+V] | [Undo] [Redo] | [Rotate]       │
 │ [Preview] | [Cut] [Batch] | [FlipH] [FlipV] | [Lock] [Numbers] |                 │
-│ [ContactSheet] [Trim] | [Theme]                          ● Mode   Status →        │
+│ [ContactSheet] [Trim] | [Mirror] [Snap] | [Theme]        ● Mode   Status →       │
 ├──────────────┬─────────────────────────────────────────────────────────────────────┤
 │ SETTINGS     │                                                                     │
 │ Min Panel    │         Canvas (image + grid + numbers + sizes)                     │
-│ Zoom         │                                                                     │
+│ Zoom         │           Cursor → hand when near grid line (F26)                   │
 │ Padding      │                                             🔒 (if locked)          │
+│──────────────│                                                                     │
+│ LINE STYLE   │                                                                     │
+│ [▼ Dashed  ]│                                                                     │
+│ Width: ═══ 2 │                                                                     │
+│ [H Color][V] │                                                                     │
 │──────────────│                                                                     │
 │ TEMPLATES    │                                                                     │
 │ [▼ 3×3     ]│                                                                     │
@@ -205,6 +282,9 @@ Parameters exposed in UI:
 │ Grid Opacity │                                                                     │
 │ ☑ Panel Size │                                                                     │
 │──────────────│                                                                     │
+│ IMAGE INFO   │                                                                     │
+│ 1920×1080 …  │                                                                     │
+│──────────────│                                                                     │
 │ OUTPUT       │                                                                     │
 │ ○ Sequential │                                                                     │
 │ ○ Row_Col    │                                                                     │
@@ -213,6 +293,7 @@ Parameters exposed in UI:
 │ GRID INFO    │                                                                     │
 │ SHORTCUTS    │                                                                     │
 │ RECENT FILES │                                                                     │
+│ [|< < > >|]  │   ← F35 Navigation                                                 │
 │ FILES        │                                                                     │
 └──────────────┴─────────────────────────────────────────────────────────────────────┘
 ```
@@ -229,19 +310,19 @@ Parameters exposed in UI:
 
 ## Dev Tools
 - `ruff` — linting and import sorting
-- `pytest` — unit testing (38 tests covering detector, i18n, recent files, themes, templates, flip, trim, contact sheet)
+- `pytest` — unit testing (55 tests covering detector, i18n, recent files, themes, templates, flip, trim, contact sheet, line styles, snap, mirror, metadata export, navigation)
 
 ## File Structure
 ```
 D:\cutter\
-├── grid_cutter.py         # single-file application (~1500 lines)
+├── grid_cutter.py         # single-file application (~2100 lines)
 ├── pyproject.toml          # project metadata + ruff + pytest config
 ├── requirements.txt        # runtime dependencies
 ├── SPEC.md                 # this file
 ├── readme.md               # user-facing documentation
 ├── tests/
 │   ├── __init__.py
-│   └── test_grid_cutter.py # 38 unit tests
+│   └── test_grid_cutter.py # 55 unit tests
 └── images/                 # sample input images
     ├── dd1/
     ├── dinosaug/
