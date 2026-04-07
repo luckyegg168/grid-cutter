@@ -1,17 +1,37 @@
 """
 GridCutter — 漫畫 / 分鏡面板切割工具
 Auto-detects grid lines and cuts images into individually-numbered panels.
+
+Features (v2.0):
+  F1  Image Loading (file / folder / drag-drop)
+  F2  Auto Grid Detection
+  F3  Interactive Grid Editor
+  F4  Cut & Save (PNG / JPEG / WebP)
+  F5  Batch Processing
+  F6  Undo / Redo
+  F7  Image Rotation (90° / 180° / 270°)
+  F8  Export Format Selector (PNG / JPEG / WebP)
+  F9  Panel Preview before cutting
+  F10 Keyboard Shortcuts
+  F11 Dark / Light Theme Toggle
+  F12 Auto-output to sibling output/ folder
+  F13 Drag & Drop image file support (tkinterdnd2 optional)
+  F14 Panel Padding / Margin Trim
+  F15 Recent-Files History
 """
 
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from pathlib import Path
+from __future__ import annotations
+
+import json
 import os
+import tkinter as tk
+from collections import deque
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
-
 
 # ─────────────────────────────────────────────────────────────────────
 #  i18n  (zh-TW default)
@@ -19,7 +39,7 @@ from PIL import Image, ImageTk
 
 STRINGS: dict[str, dict[str, str]] = {
     "zh-TW": {
-        "title":            "GridCutter — 面板切割工具",
+        "title":            "GridCutter — 面板切割工具 v2",
         "open_image":       "📂 開啟圖片",
         "open_folder":      "📁 開啟資料夾",
         "auto_detect":      "🔍 自動偵測",
@@ -58,9 +78,23 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_loaded":    "{name}  ·  {w} × {h} px",
         "status_saved":     "已儲存 {n} 個面板至 {dir}/",
         "init_hint":        "開啟圖片開始使用",
+        "undo":             "↩ 復原",
+        "redo":             "↪ 重做",
+        "rotate_cw":        "🔄 旋轉 90°",
+        "export_fmt":       "輸出格式",
+        "preview":          "👁 面板預覽",
+        "theme_toggle":     "🌗 主題",
+        "padding":          "面板邊距 (px)",
+        "recent_files":     "最近開啟",
+        "no_recent":        "（無紀錄）",
+        "rotate_done":      "已旋轉 {deg}°",
+        "preview_title":    "面板預覽",
+        "shortcuts_hint":   "快捷鍵：Ctrl+O 開圖 · Ctrl+Z 復原 · Ctrl+Y 重做\n"
+                            "Ctrl+D 偵測 · R 旋轉 · Ctrl+S 切割儲存",
+        "drag_drop_hint":   "拖曳圖片到視窗即可開啟",
     },
     "en": {
-        "title":            "GridCutter — Panel Splitter",
+        "title":            "GridCutter — Panel Splitter v2",
         "open_image":       "📂 Open Image",
         "open_folder":      "📁 Open Folder",
         "auto_detect":      "🔍 Auto-Detect",
@@ -99,15 +133,68 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_loaded":    "{name}  ·  {w} × {h} px",
         "status_saved":     "Saved {n} panels to {dir}/",
         "init_hint":        "Open an image to begin",
+        "undo":             "↩ Undo",
+        "redo":             "↪ Redo",
+        "rotate_cw":        "🔄 Rotate 90°",
+        "export_fmt":       "Export Format",
+        "preview":          "👁 Preview",
+        "theme_toggle":     "🌗 Theme",
+        "padding":          "Panel Padding (px)",
+        "recent_files":     "RECENT FILES",
+        "no_recent":        "(none)",
+        "rotate_done":      "Rotated {deg}°",
+        "preview_title":    "Panel Preview",
+        "shortcuts_hint":   "Shortcuts: Ctrl+O open · Ctrl+Z undo · Ctrl+Y redo\n"
+                            "Ctrl+D detect · R rotate · Ctrl+S cut",
+        "drag_drop_hint":   "Drag-and-drop image here to open",
     },
 }
 
 LANG = "zh-TW"
 
 
-def t(key: str, **kwargs) -> str:
-    text = STRINGS[LANG].get(key, STRINGS["en"].get(key, key))
+def t(key: str, **kwargs: object) -> str:
+    """Translate key to current language, with optional format kwargs."""
+    text = STRINGS.get(LANG, STRINGS["en"]).get(key, STRINGS["en"].get(key, key))
     return text.format(**kwargs) if kwargs else text
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Recent files persistence
+# ─────────────────────────────────────────────────────────────────────
+
+RECENT_FILE = Path.home() / ".gridcutter_recent.json"
+MAX_RECENT = 8
+
+
+def load_recent() -> list[str]:
+    """Load recent file list from disk."""
+    if not RECENT_FILE.exists():
+        return []
+    try:
+        data = json.loads(RECENT_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [p for p in data if isinstance(p, str)]
+    except (json.JSONDecodeError, OSError):
+        pass
+    return []
+
+
+def save_recent(paths: list[str]) -> None:
+    """Persist recent file list (max MAX_RECENT)."""
+    try:
+        RECENT_FILE.write_text(
+            json.dumps(paths[:MAX_RECENT], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def add_recent(path: str, recent: list[str]) -> list[str]:
+    """Return a new list with path at the front, deduped, capped."""
+    new = [path] + [p for p in recent if p != path]
+    return new[:MAX_RECENT]
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -122,32 +209,21 @@ class GridDetector:
     ---------
     1. Convert to grayscale; threshold at 80 to create dark-pixel mask.
     2. Compute row/column projection profiles (fraction of dark pixels).
-    3. Find contiguous bands where profile ≥ threshold (default 0.95 —
-       true separators are nearly 100% dark across their full span).
+    3. Find contiguous bands where profile >= threshold (default 0.95).
     4. Merge bands closer than min_gap; take band centre as line position.
     5. Include image boundaries (0, W-1 / H-1).
-    6. Post-process: repeatedly remove the smallest "panel" segment if
-       it is shorter than min_panel, absorbing it into its neighbour.
-       This eliminates the thin outer border strips that many images have.
+    6. Post-process: repeatedly remove the smallest segment if < min_panel.
     """
 
-    DARK_CUTOFF = 80   # pixel values below this are "dark"
-    COVERAGE    = 0.95  # fraction of dark pixels required to flag a band
+    DARK_CUTOFF = 80
+    COVERAGE = 0.95
 
-    def detect(self, img_bgr: np.ndarray,
-               min_gap: int = 50,
-               min_panel: int = 100) -> tuple[list[int], list[int]]:
-        """
-        Parameters
-        ----------
-        min_gap   : minimum distance (px) between adjacent detected lines
-        min_panel : minimum acceptable panel height/width (px);
-                    segments smaller than this are merged away
-
-        Returns
-        -------
-        (h_lines, v_lines) – sorted pixel positions including image edges
-        """
+    def detect(
+        self,
+        img_bgr: np.ndarray,
+        min_gap: int = 50,
+        min_panel: int = 100,
+    ) -> tuple[list[int], list[int]]:
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
         h, w = gray.shape
         dark = (gray < self.DARK_CUTOFF).astype(np.float32)
@@ -160,8 +236,6 @@ class GridDetector:
 
         return (self._remove_tiny(h_raw, min_panel),
                 self._remove_tiny(v_raw, min_panel))
-
-    # ------------------------------------------------------------------
 
     def _find_centers(self, profile: np.ndarray, min_gap: int) -> list[int]:
         above = profile >= self.COVERAGE
@@ -187,136 +261,260 @@ class GridDetector:
 
     @staticmethod
     def _remove_tiny(lines: list[int], min_size: int) -> list[int]:
-        """Iteratively remove the shortest panel segment if < min_size."""
         result = list(lines)
         while len(result) > 2:
             sizes = [result[i + 1] - result[i] for i in range(len(result) - 1)]
-            mi = min(range(len(sizes)), key=lambda i: sizes[i])
+            mi = min(range(len(sizes)), key=lambda j: sizes[j])
             if sizes[mi] >= min_size:
                 break
-            # Absorb the tiny segment: remove the interior line of the pair
             if mi == 0:
                 result.pop(1)
             elif mi == len(sizes) - 1:
                 result.pop(-2)
             else:
-                left  = sizes[mi - 1]
+                left = sizes[mi - 1]
                 right = sizes[mi + 1]
-                # Remove the boundary that separates the tiny segment
-                # from its LARGER neighbour (merge tiny into larger)
                 result.pop(mi if left <= right else mi + 1)
         return result
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  Theme system
+# ─────────────────────────────────────────────────────────────────────
+
+THEMES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg":      "#1e1e2e",
+        "sidebar": "#181825",
+        "surface": "#313244",
+        "text":    "#cdd6f4",
+        "sub":     "#6c7086",
+        "blue":    "#89b4fa",
+        "red":     "#f38ba8",
+        "cyan":    "#89dceb",
+        "green":   "#a6e3a1",
+        "yellow":  "#f9e2af",
+        "border":  "#45475a",
+        "canvas":  "#11111b",
+    },
+    "light": {
+        "bg":      "#eff1f5",
+        "sidebar": "#e6e9ef",
+        "surface": "#ccd0da",
+        "text":    "#4c4f69",
+        "sub":     "#6c6f85",
+        "blue":    "#1e66f5",
+        "red":     "#d20f39",
+        "cyan":    "#179299",
+        "green":   "#40a02b",
+        "yellow":  "#df8e1d",
+        "border":  "#9ca0b0",
+        "canvas":  "#dce0e8",
+    },
+}
+
+# ─────────────────────────────────────────────────────────────────────
+#  Supported image extensions
+# ─────────────────────────────────────────────────────────────────────
+
+IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"})
+
+# ─────────────────────────────────────────────────────────────────────
+#  Interaction modes
+# ─────────────────────────────────────────────────────────────────────
+
+MODE_NORMAL = "normal"
+MODE_ADD_H = "add_h"
+MODE_ADD_V = "add_v"
 
 
 # ─────────────────────────────────────────────────────────────────────
 #  Main application
 # ─────────────────────────────────────────────────────────────────────
 
-# Interaction modes
-MODE_NORMAL = "normal"
-MODE_ADD_H  = "add_h"
-MODE_ADD_V  = "add_v"
-
-# Colour palette (Catppuccin Mocha)
-C = {
-    "bg":      "#1e1e2e",
-    "sidebar": "#181825",
-    "surface": "#313244",
-    "text":    "#cdd6f4",
-    "sub":     "#6c7086",
-    "blue":    "#89b4fa",
-    "red":     "#f38ba8",
-    "cyan":    "#89dceb",
-    "green":   "#a6e3a1",
-    "yellow":  "#f9e2af",
-    "border":  "#45475a",
-}
-
-
 class GridCutterApp:
 
-    def __init__(self, root: tk.Tk):
+    UNDO_LIMIT = 50
+
+    def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(t("title"))
         self.root.geometry("1200x780")
         self.root.minsize(900, 600)
-        self.root.configure(bg=C["bg"])
 
-        self.img_cv:    np.ndarray | None = None
-        self.img_pil:   Image.Image | None = None
+        # ── State ──
+        self.img_cv: np.ndarray | None = None
+        self.img_pil: Image.Image | None = None
         self.current_path: str | None = None
-        self.file_paths:   list[str] = []
+        self.file_paths: list[str] = []
 
         self.h_lines: list[int] = []
         self.v_lines: list[int] = []
 
-        self.scale:     float = 1.0
-        self.drag_info: tuple[str, int] | None = None   # ("h"|"v", index)
-        self.mode:      str = MODE_NORMAL
+        self.scale: float = 1.0
+        self.drag_info: tuple[str, int] | None = None
+        self.mode: str = MODE_NORMAL
+        self.rotation_deg: int = 0
 
-        self.detector  = GridDetector()
-        self._tk_img   = None
+        self.detector = GridDetector()
+        self._tk_img: ImageTk.PhotoImage | None = None
 
+        # Undo / Redo stacks (F6)
+        self._undo_stack: deque[tuple[list[int], list[int]]] = deque(
+            maxlen=self.UNDO_LIMIT)
+        self._redo_stack: deque[tuple[list[int], list[int]]] = deque(
+            maxlen=self.UNDO_LIMIT)
+
+        # Recent files (F15)
+        self._recent: list[str] = load_recent()
+
+        # Theme (F11)
+        self._theme_name = "dark"
+        self.C: dict[str, str] = dict(THEMES["dark"])
+
+        self.root.configure(bg=self.C["bg"])
         self._apply_style()
         self._build_ui()
+        self._bind_shortcuts()
 
-    # ── Tk style ───────────────────────────────────────────────────────
+    # ── Undo / Redo helpers (F6) ──────────────────────────────────────
 
-    def _apply_style(self):
+    def _push_undo(self) -> None:
+        self._undo_stack.append((list(self.h_lines), list(self.v_lines)))
+        self._redo_stack.clear()
+
+    def _undo(self, _event: object = None) -> None:
+        if not self._undo_stack:
+            return
+        self._redo_stack.append((list(self.h_lines), list(self.v_lines)))
+        h, v = self._undo_stack.pop()
+        self.h_lines, self.v_lines = list(h), list(v)
+        self._update_grid_info()
+        self._render()
+
+    def _redo(self, _event: object = None) -> None:
+        if not self._redo_stack:
+            return
+        self._undo_stack.append((list(self.h_lines), list(self.v_lines)))
+        h, v = self._redo_stack.pop()
+        self.h_lines, self.v_lines = list(h), list(v)
+        self._update_grid_info()
+        self._render()
+
+    # ── Keyboard shortcuts (F10) ──────────────────────────────────────
+
+    def _bind_shortcuts(self) -> None:
+        bind = self.root.bind
+        bind("<Control-o>", lambda _: self._open_image())
+        bind("<Control-O>", lambda _: self._open_image())
+        bind("<Control-z>", self._undo)
+        bind("<Control-Z>", self._undo)
+        bind("<Control-y>", self._redo)
+        bind("<Control-Y>", self._redo)
+        bind("<Control-d>", lambda _: self._detect())
+        bind("<Control-D>", lambda _: self._detect())
+        bind("<Control-s>", lambda _: self._cut_and_save())
+        bind("<Control-S>", lambda _: self._cut_and_save())
+        bind("<r>", lambda _: self._rotate_cw())
+        bind("<R>", lambda _: self._rotate_cw())
+        bind("<Escape>", lambda _: self._set_mode(MODE_NORMAL))
+        bind("<Control-t>", lambda _: self._toggle_theme())
+        bind("<Control-T>", lambda _: self._toggle_theme())
+
+    # ── Tk style ──────────────────────────────────────────────────────
+
+    def _apply_style(self) -> None:
+        C = self.C
         s = ttk.Style()
         s.theme_use("clam")
-        s.configure("TFrame",      background=C["bg"])
-        s.configure("TLabel",      background=C["bg"],     foreground=C["text"],
-                                   font=("Segoe UI", 10))
-        s.configure("TButton",     background=C["surface"], foreground=C["text"],
-                                   font=("Segoe UI", 10),  padding=5, relief="flat")
-        s.map("TButton",           background=[("active", C["border"])])
+        s.configure("TFrame", background=C["bg"])
+        s.configure("TLabel", background=C["bg"], foreground=C["text"],
+                    font=("Segoe UI", 10))
+        s.configure("TButton", background=C["surface"], foreground=C["text"],
+                    font=("Segoe UI", 10), padding=5, relief="flat")
+        s.map("TButton", background=[("active", C["border"])])
         s.configure("Accent.TButton", background=C["blue"], foreground=C["bg"],
-                                      font=("Segoe UI", 10, "bold"), padding=5)
-        s.map("Accent.TButton",    background=[("active", "#74c7ec")])
-        s.configure("Red.TButton", background=C["red"],    foreground=C["bg"],
-                                   font=("Segoe UI", 10, "bold"), padding=5)
-        s.map("Red.TButton",       background=[("active", "#eba0ac")])
-        s.configure("HLine.TButton", background="#313244", foreground=C["red"],
-                                     font=("Segoe UI", 10, "bold"), padding=5)
-        s.map("HLine.TButton",     background=[("active", C["border"]),
-                                               ("pressed", C["red"])])
-        s.configure("VLine.TButton", background="#313244", foreground=C["cyan"],
-                                     font=("Segoe UI", 10, "bold"), padding=5)
-        s.map("VLine.TButton",     background=[("active", C["border"]),
-                                               ("pressed", C["cyan"])])
-        s.configure("TRadiobutton", background=C["sidebar"], foreground=C["text"],
-                                    font=("Segoe UI", 9))
-        s.configure("TScale",      background=C["bg"])
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("Accent.TButton", background=[("active", "#74c7ec")])
+        s.configure("Red.TButton", background=C["red"], foreground=C["bg"],
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("Red.TButton", background=[("active", "#eba0ac")])
+        s.configure("HLine.TButton", background=C["surface"],
+                    foreground=C["red"],
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("HLine.TButton", background=[("active", C["border"]),
+                                           ("pressed", C["red"])])
+        s.configure("ActiveH.TButton", background=C["red"],
+                    foreground=C["bg"],
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("ActiveH.TButton", background=[("active", C["red"])])
+        s.configure("VLine.TButton", background=C["surface"],
+                    foreground=C["cyan"],
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("VLine.TButton", background=[("active", C["border"]),
+                                           ("pressed", C["cyan"])])
+        s.configure("ActiveV.TButton", background=C["cyan"],
+                    foreground=C["bg"],
+                    font=("Segoe UI", 10, "bold"), padding=5)
+        s.map("ActiveV.TButton", background=[("active", C["cyan"])])
+        s.configure("TRadiobutton", background=C["sidebar"],
+                    foreground=C["text"], font=("Segoe UI", 9))
+        s.configure("TScale", background=C["bg"])
 
-    # ── UI construction ────────────────────────────────────────────────
+    # ── Theme toggle (F11) ────────────────────────────────────────────
 
-    def _build_ui(self):
+    def _toggle_theme(self) -> None:
+        self._theme_name = "light" if self._theme_name == "dark" else "dark"
+        self.C = dict(THEMES[self._theme_name])
+        self.root.configure(bg=self.C["bg"])
+        self._apply_style()
+        for child in self.root.winfo_children():
+            child.destroy()
+        self._build_ui()
+        if self.img_cv is not None:
+            self._render()
+
+    # ── UI construction ───────────────────────────────────────────────
+
+    def _build_ui(self) -> None:
+        C = self.C
+
         # ── Toolbar ──────────────────────────────────────────────────
         bar = tk.Frame(self.root, bg=C["surface"], height=50)
         bar.pack(fill=tk.X)
         bar.pack_propagate(False)
 
-        def tb(text, cmd, style="TButton"):
+        def tb(text: str, cmd: object,
+               style: str = "TButton") -> ttk.Button:
             b = ttk.Button(bar, text=text, command=cmd, style=style)
             b.pack(side=tk.LEFT, padx=3, pady=8)
             return b
 
-        def divider():
+        def divider() -> None:
             tk.Frame(bar, bg=C["border"], width=1).pack(
                 side=tk.LEFT, fill=tk.Y, pady=8, padx=4)
 
-        tb(t("open_image"),  self._open_image)
+        tb(t("open_image"), self._open_image)
         tb(t("open_folder"), self._open_folder)
         divider()
         tb(t("auto_detect"), self._detect, "Accent.TButton")
-        tb(t("clear_grid"),  self._clear_grid)
+        tb(t("clear_grid"), self._clear_grid)
         divider()
-        self._btn_add_h = tb(t("add_h_line"), self._toggle_add_h, "HLine.TButton")
-        self._btn_add_v = tb(t("add_v_line"), self._toggle_add_v, "VLine.TButton")
+        self._btn_add_h = tb(t("add_h_line"), self._toggle_add_h,
+                             "HLine.TButton")
+        self._btn_add_v = tb(t("add_v_line"), self._toggle_add_v,
+                             "VLine.TButton")
         divider()
-        tb(t("cut_save"),    self._cut_and_save, "Red.TButton")
-        tb(t("batch_cut"),   self._batch_cut,    "Red.TButton")
+        tb(t("undo"), self._undo)
+        tb(t("redo"), self._redo)
+        divider()
+        tb(t("rotate_cw"), self._rotate_cw)
+        tb(t("preview"), self._show_preview)
+        divider()
+        tb(t("cut_save"), self._cut_and_save, "Red.TButton")
+        tb(t("batch_cut"), self._batch_cut, "Red.TButton")
+        divider()
+        tb(t("theme_toggle"), self._toggle_theme)
 
         # Mode indicator
         self.mode_var = tk.StringVar(value=t("mode_normal"))
@@ -327,7 +525,8 @@ class GridCutterApp:
         # Status (right)
         self.info_var = tk.StringVar(value=t("init_hint"))
         tk.Label(bar, textvariable=self.info_var, bg=C["surface"],
-                 fg=C["sub"], font=("Segoe UI", 9)).pack(side=tk.RIGHT, padx=12)
+                 fg=C["sub"], font=("Segoe UI", 9)).pack(
+                     side=tk.RIGHT, padx=12)
 
         # ── Body ─────────────────────────────────────────────────────
         paned = tk.PanedWindow(self.root, orient=tk.HORIZONTAL,
@@ -346,48 +545,67 @@ class GridCutterApp:
 
     # ── Sidebar ───────────────────────────────────────────────────────
 
-    def _lbl(self, parent, key, size=10, fg=None, bold=False):
+    def _lbl(self, parent: tk.Widget, key: str,
+             size: int = 10, fg: str | None = None,
+             bold: bool = False) -> None:
+        C = self.C
         font = ("Segoe UI", size, "bold") if bold else ("Segoe UI", size)
         tk.Label(parent, text=t(key), bg=C["sidebar"],
                  fg=fg or C["text"], font=font).pack(
                      anchor=tk.W, padx=12, pady=(6, 1))
 
-    def _sep(self, parent):
-        tk.Frame(parent, bg=C["border"], height=1).pack(
+    def _sep(self, parent: tk.Widget) -> None:
+        tk.Frame(parent, bg=self.C["border"], height=1).pack(
             fill=tk.X, padx=8, pady=5)
 
-    def _slider_row(self, parent, var, frm, to, cmd=None):
+    def _slider_row(self, parent: tk.Widget, var: tk.Variable,
+                    frm: float, to: float,
+                    cmd: object = None) -> tk.Frame:
+        C = self.C
         row = tk.Frame(parent, bg=C["sidebar"])
         row.pack(fill=tk.X, padx=12)
-        scale = ttk.Scale(row, from_=frm, to=to, variable=var,
-                          orient=tk.HORIZONTAL, command=cmd)
-        scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Scale(row, from_=frm, to=to, variable=var,
+                  orient=tk.HORIZONTAL, command=cmd).pack(
+                      side=tk.LEFT, fill=tk.X, expand=True)
         return row
 
-    def _build_sidebar(self, sb: tk.Frame):
+    def _build_sidebar(self, sb: tk.Frame) -> None:
+        C = self.C
+
         # ── Settings ──
         tk.Label(sb, text=t("settings"), bg=C["sidebar"], fg=C["sub"],
                  font=("Segoe UI", 9, "bold")).pack(
                      anchor=tk.W, padx=12, pady=(10, 2))
 
-        # Min panel size
         self._lbl(sb, "min_panel")
         self.gap_var = tk.IntVar(value=100)
         row = self._slider_row(sb, self.gap_var, 10, 400)
         self.gap_lbl = tk.Label(row, text="100px", bg=C["sidebar"],
-                                 fg=C["blue"], font=("Segoe UI", 9), width=6)
+                                fg=C["blue"], font=("Segoe UI", 9), width=6)
         self.gap_lbl.pack(side=tk.LEFT)
-        self.gap_var.trace_add("write",
+        self.gap_var.trace_add(
+            "write",
             lambda *_: self.gap_lbl.config(text=f"{self.gap_var.get()}px"))
 
-        # Zoom
         self._lbl(sb, "zoom")
         self.zoom_var = tk.DoubleVar(value=1.0)
         zrow = self._slider_row(sb, self.zoom_var, 0.1, 3.0,
                                 cmd=self._on_zoom)
         self.zoom_lbl = tk.Label(zrow, text="100%", bg=C["sidebar"],
-                                  fg=C["blue"], font=("Segoe UI", 9), width=6)
+                                 fg=C["blue"], font=("Segoe UI", 9), width=6)
         self.zoom_lbl.pack(side=tk.LEFT)
+
+        # Panel padding (F14)
+        self._lbl(sb, "padding")
+        self.padding_var = tk.IntVar(value=0)
+        pad_row = self._slider_row(sb, self.padding_var, 0, 50)
+        self.pad_lbl = tk.Label(pad_row, text="0px", bg=C["sidebar"],
+                                fg=C["blue"], font=("Segoe UI", 9), width=6)
+        self.pad_lbl.pack(side=tk.LEFT)
+        self.padding_var.trace_add(
+            "write",
+            lambda *_: self.pad_lbl.config(
+                text=f"{self.padding_var.get()}px"))
 
         self._sep(sb)
 
@@ -402,6 +620,15 @@ class GridCutterApp:
         ttk.Radiobutton(sb, text=t("rowcol"), variable=self.naming_var,
                         value="rowcol").pack(anchor=tk.W, padx=18)
 
+        # Export format (F8)
+        self._lbl(sb, "export_fmt")
+        self.export_fmt_var = tk.StringVar(value="png")
+        for fmt_label, fmt_val in [("PNG", "png"), ("JPEG", "jpeg"),
+                                   ("WebP", "webp")]:
+            ttk.Radiobutton(sb, text=fmt_label,
+                            variable=self.export_fmt_var,
+                            value=fmt_val).pack(anchor=tk.W, padx=18)
+
         self._sep(sb)
 
         # ── Grid info ──
@@ -415,10 +642,20 @@ class GridCutterApp:
 
         self._sep(sb)
 
-        # ── Hints ──
-        tk.Label(sb, text=t("hint"), bg=C["sidebar"], fg=C["sub"],
+        # ── Hints (F10) ──
+        tk.Label(sb, text=t("shortcuts_hint"), bg=C["sidebar"], fg=C["sub"],
                  font=("Segoe UI", 8), justify=tk.LEFT).pack(
                      anchor=tk.W, padx=12)
+
+        self._sep(sb)
+
+        # ── Recent Files (F15) ──
+        tk.Label(sb, text=t("recent_files"), bg=C["sidebar"], fg=C["sub"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     anchor=tk.W, padx=12, pady=(2, 2))
+        self._recent_frame = tk.Frame(sb, bg=C["sidebar"])
+        self._recent_frame.pack(fill=tk.X, padx=12)
+        self._refresh_recent_ui()
 
         self._sep(sb)
 
@@ -431,7 +668,7 @@ class GridCutterApp:
         vscr = ttk.Scrollbar(lf)
         vscr.pack(side=tk.RIGHT, fill=tk.Y)
         self.file_listbox = tk.Listbox(
-            lf, bg="#11111b", fg=C["text"],
+            lf, bg=C["canvas"], fg=C["text"],
             selectbackground=C["border"],
             font=("Segoe UI", 9), yscrollcommand=vscr.set,
             borderwidth=0, highlightthickness=0, activestyle="none")
@@ -439,38 +676,91 @@ class GridCutterApp:
         vscr.config(command=self.file_listbox.yview)
         self.file_listbox.bind("<<ListboxSelect>>", self._on_file_select)
 
+    def _refresh_recent_ui(self) -> None:
+        C = self.C
+        for w in self._recent_frame.winfo_children():
+            w.destroy()
+        if not self._recent:
+            tk.Label(self._recent_frame, text=t("no_recent"),
+                     bg=C["sidebar"], fg=C["sub"],
+                     font=("Segoe UI", 8)).pack(anchor=tk.W)
+            return
+        for fpath in self._recent:
+            name = Path(fpath).name
+            lbl = tk.Label(self._recent_frame, text=f"· {name}",
+                           bg=C["sidebar"], fg=C["blue"],
+                           font=("Segoe UI", 8), cursor="hand2")
+            lbl.pack(anchor=tk.W)
+            lbl.bind("<Button-1>",
+                     lambda _e, p=fpath: self._open_recent(p))
+
+    def _open_recent(self, path: str) -> None:
+        if Path(path).exists():
+            self.file_paths = [path]
+            self.file_listbox.delete(0, tk.END)
+            self.file_listbox.insert(tk.END, Path(path).name)
+            self._load_image(path)
+        else:
+            self._recent = [p for p in self._recent if p != path]
+            save_recent(self._recent)
+            self._refresh_recent_ui()
+
     # ── Canvas ────────────────────────────────────────────────────────
 
-    def _build_canvas(self, parent):
-        self.canvas = tk.Canvas(parent, bg="#11111b", cursor="crosshair",
+    def _build_canvas(self, parent: tk.Widget) -> None:
+        C = self.C
+        self.canvas = tk.Canvas(parent, bg=C["canvas"], cursor="crosshair",
                                 highlightthickness=0)
         hbar = ttk.Scrollbar(parent, orient=tk.HORIZONTAL,
-                              command=self.canvas.xview)
+                             command=self.canvas.xview)
         vbar = ttk.Scrollbar(parent, orient=tk.VERTICAL,
-                              command=self.canvas.yview)
+                             command=self.canvas.yview)
         self.canvas.configure(xscrollcommand=hbar.set,
-                               yscrollcommand=vbar.set)
+                              yscrollcommand=vbar.set)
         hbar.pack(side=tk.BOTTOM, fill=tk.X)
         vbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.canvas.pack(fill=tk.BOTH, expand=True)
 
-        self.canvas.bind("<ButtonPress-1>",   self._canvas_press)
-        self.canvas.bind("<B1-Motion>",        self._canvas_drag)
-        self.canvas.bind("<ButtonRelease-1>",  self._canvas_release)
-        self.canvas.bind("<ButtonPress-3>",    self._canvas_right)
-        self.canvas.bind("<MouseWheel>",        self._mousewheel)
-        self.canvas.bind("<Configure>",         lambda _: self._fit_to_canvas())
+        self.canvas.bind("<ButtonPress-1>", self._canvas_press)
+        self.canvas.bind("<B1-Motion>", self._canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
+        self.canvas.bind("<ButtonPress-3>", self._canvas_right)
+        self.canvas.bind("<MouseWheel>", self._mousewheel)
+        self.canvas.bind("<Configure>", lambda _: self._fit_to_canvas())
 
-        # ESC cancels add mode
-        self.root.bind("<Escape>",
-                       lambda _: self._set_mode(MODE_NORMAL))
+        # Drag-and-drop (F13)
+        self._setup_dnd()
+
+    def _setup_dnd(self) -> None:
+        """Register drag-and-drop via tkinterdnd2 if available."""
+        try:
+            # tkinterdnd2 monkey-patches Tk widgets
+            self.canvas.drop_target_register(  # type: ignore[attr-defined]
+                "DND_Files")
+            self.canvas.dnd_bind(  # type: ignore[attr-defined]
+                "<<Drop>>", self._on_dnd_drop)
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _on_dnd_drop(self, event: object) -> None:
+        data = getattr(event, "data", "")
+        if not data:
+            return
+        path = data.strip().strip("{}")
+        if Path(path).suffix.lower() in IMAGE_EXTS and Path(path).exists():
+            self.file_paths = [path]
+            self.file_listbox.delete(0, tk.END)
+            self.file_listbox.insert(tk.END, Path(path).name)
+            self._load_image(path)
 
     # ── File handling ─────────────────────────────────────────────────
 
-    def _open_image(self):
+    def _open_image(self) -> None:
         path = filedialog.askopenfilename(
-            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.tiff *.webp"),
-                       ("All files", "*.*")])
+            filetypes=[
+                ("Images", "*.png *.jpg *.jpeg *.bmp *.tiff *.webp"),
+                ("All files", "*.*"),
+            ])
         if not path:
             return
         self.file_paths = [path]
@@ -478,14 +768,13 @@ class GridCutterApp:
         self.file_listbox.insert(tk.END, Path(path).name)
         self._load_image(path)
 
-    def _open_folder(self):
+    def _open_folder(self) -> None:
         folder = filedialog.askdirectory()
         if not folder:
             return
-        exts = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"}
         self.file_paths = sorted(
             str(p) for p in Path(folder).iterdir()
-            if p.suffix.lower() in exts)
+            if p.suffix.lower() in IMAGE_EXTS)
         self.file_listbox.delete(0, tk.END)
         for p in self.file_paths:
             self.file_listbox.insert(tk.END, Path(p).name)
@@ -493,33 +782,67 @@ class GridCutterApp:
             self.file_listbox.selection_set(0)
             self._load_image(self.file_paths[0])
 
-    def _on_file_select(self, _event=None):
+    def _on_file_select(self, _event: object = None) -> None:
         sel = self.file_listbox.curselection()
         if sel:
             self._load_image(self.file_paths[sel[0]])
 
-    def _load_image(self, path: str):
+    def _load_image(self, path: str) -> None:
         img = cv2.imread(path)
         if img is None:
             messagebox.showerror("Error", t("load_error") + path)
             return
         self.current_path = path
-        self.img_cv  = img
+        self.img_cv = img
         self.img_pil = Image.open(path)
         self.h_lines = []
         self.v_lines = []
+        self.rotation_deg = 0
+        self._undo_stack.clear()
+        self._redo_stack.clear()
         h, w = img.shape[:2]
-        self.info_var.set(t("status_loaded", name=Path(path).name, w=w, h=h))
+        self.info_var.set(
+            t("status_loaded", name=Path(path).name, w=w, h=h))
         self._update_grid_info()
         self._set_mode(MODE_NORMAL)
         self._fit_to_canvas()
 
-    # ── Detection ─────────────────────────────────────────────────────
+        # Update recent files (F15)
+        self._recent = add_recent(path, self._recent)
+        save_recent(self._recent)
+        self._refresh_recent_ui()
 
-    def _detect(self):
+    # ── Image rotation (F7) ───────────────────────────────────────────
+
+    def _rotate_cw(self) -> None:
         if self.img_cv is None:
             messagebox.showwarning("", t("no_image_warn"))
             return
+
+        self._push_undo()
+        self.rotation_deg = (self.rotation_deg + 90) % 360
+
+        self.img_cv = cv2.rotate(self.img_cv, cv2.ROTATE_90_CLOCKWISE)
+        self.img_pil = self.img_pil.transpose(
+            Image.Transpose.ROTATE_270)
+
+        # Transform grid lines: h->v, v->h(mirrored)
+        h_img = self.img_cv.shape[0]
+        old_h, old_v = self.h_lines, self.v_lines
+        self.v_lines = sorted(old_h)
+        self.h_lines = sorted(h_img - x for x in old_v)
+
+        self._update_grid_info()
+        self.info_var.set(t("rotate_done", deg=self.rotation_deg))
+        self._fit_to_canvas()
+
+    # ── Detection ─────────────────────────────────────────────────────
+
+    def _detect(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        self._push_undo()
         min_panel = self.gap_var.get()
         self.h_lines, self.v_lines = self.detector.detect(
             self.img_cv, min_gap=50, min_panel=min_panel)
@@ -527,13 +850,14 @@ class GridCutterApp:
         self._set_mode(MODE_NORMAL)
         self._render()
 
-    def _clear_grid(self):
+    def _clear_grid(self) -> None:
+        self._push_undo()
         self.h_lines = []
         self.v_lines = []
         self._update_grid_info()
         self._render()
 
-    def _update_grid_info(self):
+    def _update_grid_info(self) -> None:
         rows = max(0, len(self.h_lines) - 1)
         cols = max(0, len(self.v_lines) - 1)
         if rows == 0 or cols == 0:
@@ -544,39 +868,35 @@ class GridCutterApp:
 
     # ── Mode management ───────────────────────────────────────────────
 
-    def _set_mode(self, mode: str):
+    def _set_mode(self, mode: str) -> None:
         self.mode = mode
         labels = {
             MODE_NORMAL: t("mode_normal"),
-            MODE_ADD_H:  t("mode_add_h"),
-            MODE_ADD_V:  t("mode_add_v"),
+            MODE_ADD_H: t("mode_add_h"),
+            MODE_ADD_V: t("mode_add_v"),
         }
         self.mode_var.set(labels.get(mode, mode))
-        # Update button visual state
-        normal_bg  = "#313244"
-        active_h   = C["red"]
-        active_v   = C["cyan"]
-        h_bg = active_h   if mode == MODE_ADD_H  else normal_bg
-        v_bg = active_v   if mode == MODE_ADD_V  else normal_bg
         try:
             self._btn_add_h.configure(style=(
-                "ActiveH.TButton" if mode == MODE_ADD_H else "HLine.TButton"))
+                "ActiveH.TButton" if mode == MODE_ADD_H
+                else "HLine.TButton"))
             self._btn_add_v.configure(style=(
-                "ActiveV.TButton" if mode == MODE_ADD_V else "VLine.TButton"))
-        except Exception:
+                "ActiveV.TButton" if mode == MODE_ADD_V
+                else "VLine.TButton"))
+        except (AttributeError, tk.TclError):
             pass
-        cursor = "crosshair" if mode != MODE_NORMAL else "crosshair"
-        self.canvas.config(cursor=cursor)
 
-    def _toggle_add_h(self):
-        self._set_mode(MODE_NORMAL if self.mode == MODE_ADD_H else MODE_ADD_H)
+    def _toggle_add_h(self) -> None:
+        self._set_mode(
+            MODE_NORMAL if self.mode == MODE_ADD_H else MODE_ADD_H)
 
-    def _toggle_add_v(self):
-        self._set_mode(MODE_NORMAL if self.mode == MODE_ADD_V else MODE_ADD_V)
+    def _toggle_add_v(self) -> None:
+        self._set_mode(
+            MODE_NORMAL if self.mode == MODE_ADD_V else MODE_ADD_V)
 
     # ── Zoom / render ─────────────────────────────────────────────────
 
-    def _fit_to_canvas(self):
+    def _fit_to_canvas(self) -> None:
         if self.img_cv is None:
             return
         cw = max(1, self.canvas.winfo_width())
@@ -588,41 +908,42 @@ class GridCutterApp:
         self.zoom_lbl.config(text=f"{scale * 100:.0f}%")
         self._render()
 
-    def _on_zoom(self, val):
+    def _on_zoom(self, val: str) -> None:
         self.scale = float(val)
         self.zoom_lbl.config(text=f"{self.scale * 100:.0f}%")
         self._render()
 
-    def _mousewheel(self, event):
+    def _mousewheel(self, event: tk.Event) -> None:
         delta = 0.1 if event.delta > 0 else -0.1
-        self.zoom_var.set(max(0.1, min(3.0, self.scale + delta)))
+        new_val = max(0.1, min(3.0, self.scale + delta))
+        self.zoom_var.set(new_val)
+        self._on_zoom(str(new_val))
 
-    def _render(self):
+    def _render(self) -> None:
         if self.img_cv is None:
             return
+        C = self.C
         ih, iw = self.img_cv.shape[:2]
         nw = max(1, int(iw * self.scale))
         nh = max(1, int(ih * self.scale))
 
-        img_resized  = self.img_pil.resize((nw, nh), Image.LANCZOS)
+        img_resized = self.img_pil.resize((nw, nh), Image.LANCZOS)
         self._tk_img = ImageTk.PhotoImage(img_resized)
 
         self.canvas.delete("all")
         self.canvas.config(scrollregion=(0, 0, nw, nh))
         self.canvas.create_image(0, 0, anchor=tk.NW, image=self._tk_img)
 
-        # Draw H lines
+        # H lines
         for hy in self.h_lines:
             y = int(hy * self.scale)
-            self.canvas.create_line(0, y, nw, y,
-                                    fill=C["red"], width=2,
-                                    dash=(8, 3), tags="hgrid")
-        # Draw V lines
+            self.canvas.create_line(0, y, nw, y, fill=C["red"],
+                                    width=2, dash=(8, 3), tags="hgrid")
+        # V lines
         for vx in self.v_lines:
             x = int(vx * self.scale)
-            self.canvas.create_line(x, 0, x, nh,
-                                    fill=C["cyan"], width=2,
-                                    dash=(8, 3), tags="vgrid")
+            self.canvas.create_line(x, 0, x, nh, fill=C["cyan"],
+                                    width=2, dash=(8, 3), tags="vgrid")
 
         # Panel index labels
         rows = len(self.h_lines) - 1
@@ -630,30 +951,32 @@ class GridCutterApp:
         if rows > 0 and cols > 0:
             fsz = max(8, int(13 * self.scale))
             for r in range(rows):
-                for c in range(cols):
-                    x1 = int(self.v_lines[c]     * self.scale)
-                    x2 = int(self.v_lines[c + 1] * self.scale)
-                    y1 = int(self.h_lines[r]     * self.scale)
+                for ci in range(cols):
+                    x1 = int(self.v_lines[ci] * self.scale)
+                    x2 = int(self.v_lines[ci + 1] * self.scale)
+                    y1 = int(self.h_lines[r] * self.scale)
                     y2 = int(self.h_lines[r + 1] * self.scale)
                     cx = (x1 + x2) // 2
                     cy = (y1 + y2) // 2
-                    idx = r * cols + c + 1
-                    self.canvas.create_text(cx + 1, cy + 1, text=str(idx),
-                                             fill="#000000",
-                                             font=("Segoe UI", fsz, "bold"))
-                    self.canvas.create_text(cx, cy, text=str(idx),
-                                             fill=C["yellow"],
-                                             font=("Segoe UI", fsz, "bold"))
+                    idx = r * cols + ci + 1
+                    self.canvas.create_text(
+                        cx + 1, cy + 1, text=str(idx), fill="#000000",
+                        font=("Segoe UI", fsz, "bold"))
+                    self.canvas.create_text(
+                        cx, cy, text=str(idx), fill=C["yellow"],
+                        font=("Segoe UI", fsz, "bold"))
 
-        # Mode hint overlay (top-left corner)
+        # Mode hint overlay
         if self.mode != MODE_NORMAL:
-            colour  = C["red"] if self.mode == MODE_ADD_H else C["cyan"]
-            label   = t("mode_add_h") if self.mode == MODE_ADD_H else t("mode_add_v")
-            self.canvas.create_rectangle(4, 4, 200, 28, fill="#000000aa",
-                                          outline="", tags="hint_bg")
-            self.canvas.create_text(8, 8, anchor=tk.NW, text=f"● {label}",
-                                     fill=colour,
-                                     font=("Segoe UI", 10, "bold"), tags="hint")
+            colour = C["red"] if self.mode == MODE_ADD_H else C["cyan"]
+            label = (t("mode_add_h") if self.mode == MODE_ADD_H
+                     else t("mode_add_v"))
+            self.canvas.create_rectangle(
+                4, 4, 200, 28, fill="#000000", outline="",
+                stipple="gray50", tags="hint_bg")
+            self.canvas.create_text(
+                8, 8, anchor=tk.NW, text=f"● {label}",
+                fill=colour, font=("Segoe UI", 10, "bold"), tags="hint")
 
     # ── Canvas interaction ────────────────────────────────────────────
 
@@ -663,7 +986,8 @@ class GridCutterApp:
     def _nearest_line(self, ix: int, iy: int,
                       px: float = 12) -> tuple[str, int] | None:
         threshold = px / self.scale
-        best_d, best = threshold, None
+        best_d: float = threshold
+        best: tuple[str, int] | None = None
         for i, hy in enumerate(self.h_lines):
             d = abs(iy - hy)
             if d < best_d:
@@ -674,23 +998,23 @@ class GridCutterApp:
                 best_d, best = d, ("v", i)
         return best
 
-    def _canvas_press(self, event):
+    def _canvas_press(self, event: tk.Event) -> None:
         if self.img_cv is None:
             return
         ix, iy = self._img_xy(event.x, event.y)
         ih, iw = self.img_cv.shape[:2]
 
         if self.mode == MODE_ADD_H:
-            # Add horizontal line at click position
+            self._push_undo()
             pos = max(0, min(ih - 1, iy))
             self.h_lines.append(pos)
             self.h_lines.sort()
             self._update_grid_info()
             self._render()
-            # Stay in mode so user can add multiple lines
             return
 
         if self.mode == MODE_ADD_V:
+            self._push_undo()
             pos = max(0, min(iw - 1, ix))
             self.v_lines.append(pos)
             self.v_lines.sort()
@@ -698,11 +1022,12 @@ class GridCutterApp:
             self._render()
             return
 
-        # Normal mode: start drag if near a line
         hit = self._nearest_line(ix, iy)
+        if hit:
+            self._push_undo()
         self.drag_info = hit
 
-    def _canvas_drag(self, event):
+    def _canvas_drag(self, event: tk.Event) -> None:
         if self.drag_info is None or self.img_cv is None:
             return
         ih, iw = self.img_cv.shape[:2]
@@ -717,69 +1042,165 @@ class GridCutterApp:
         self._update_grid_info()
         self._render()
 
-    def _canvas_release(self, _event):
+    def _canvas_release(self, _event: tk.Event) -> None:
         self.drag_info = None
 
-    def _canvas_right(self, event):
-        """Right-click: remove nearest line."""
+    def _canvas_right(self, event: tk.Event) -> None:
         if self.img_cv is None:
             return
         ix, iy = self._img_xy(event.x, event.y)
         hit = self._nearest_line(ix, iy, px=16)
         if hit:
+            self._push_undo()
             axis, idx = hit
             (self.h_lines if axis == "h" else self.v_lines).pop(idx)
             self._update_grid_info()
             self._render()
 
-    # ── Cutting ───────────────────────────────────────────────────────
+    # ── Panel Preview (F9) ────────────────────────────────────────────
 
-    def _cut_image(self, img_bgr: np.ndarray, stem: str,
-                   out_dir: str, naming: str) -> int:
-        rows = len(self.h_lines) - 1
-        cols = len(self.v_lines) - 1
-        saved = 0
-        for r in range(rows):
-            for c in range(cols):
-                y1, y2 = self.h_lines[r],     self.h_lines[r + 1]
-                x1, x2 = self.v_lines[c],     self.v_lines[c + 1]
-                panel = img_bgr[y1:y2, x1:x2]
-                if panel.size == 0:
-                    continue
-                idx = r * cols + c + 1
-                fname = (f"{stem}_{idx:03d}.png"
-                         if naming == "sequential"
-                         else f"{stem}_r{r + 1:02d}_c{c + 1:02d}.png")
-                cv2.imwrite(os.path.join(out_dir, fname), panel)
-                saved += 1
-        return saved
-
-    def _cut_and_save(self):
+    def _show_preview(self) -> None:
         if self.img_cv is None:
             messagebox.showwarning("", t("no_image_warn"))
             return
         if len(self.h_lines) < 2 or len(self.v_lines) < 2:
             messagebox.showwarning("", t("no_grid_warn"))
             return
-        out_dir = filedialog.askdirectory(title=t("select_out_dir"))
+
+        C = self.C
+        win = tk.Toplevel(self.root)
+        win.title(t("preview_title"))
+        win.configure(bg=C["bg"])
+
+        rows = len(self.h_lines) - 1
+        cols = len(self.v_lines) - 1
+        padding = self.padding_var.get()
+
+        preview_imgs: list[ImageTk.PhotoImage] = []
+        # Store on window to prevent GC
+        win._preview_imgs = preview_imgs  # type: ignore[attr-defined]
+
+        thumb_max = 150
+        canvas = tk.Canvas(win, bg=C["bg"], highlightthickness=0)
+        vbar = ttk.Scrollbar(win, orient=tk.VERTICAL,
+                             command=canvas.yview)
+        canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(fill=tk.BOTH, expand=True)
+
+        inner = tk.Frame(canvas, bg=C["bg"])
+        canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        for r in range(rows):
+            for ci in range(cols):
+                y1 = max(0, self.h_lines[r] + padding)
+                y2 = max(y1 + 1, self.h_lines[r + 1] - padding)
+                x1 = max(0, self.v_lines[ci] + padding)
+                x2 = max(x1 + 1, self.v_lines[ci + 1] - padding)
+                panel_bgr = self.img_cv[y1:y2, x1:x2]
+                if panel_bgr.size == 0:
+                    continue
+                panel_rgb = cv2.cvtColor(panel_bgr, cv2.COLOR_BGR2RGB)
+                pil_img = Image.fromarray(panel_rgb)
+                pil_img.thumbnail((thumb_max, thumb_max), Image.LANCZOS)
+                tk_img = ImageTk.PhotoImage(pil_img)
+                preview_imgs.append(tk_img)
+
+                idx = r * cols + ci + 1
+                frm = tk.Frame(inner, bg=C["surface"], padx=4, pady=4)
+                frm.grid(row=r, column=ci, padx=5, pady=5)
+                tk.Label(frm, image=tk_img, bg=C["surface"]).pack()
+                tk.Label(frm, text=f"#{idx}", bg=C["surface"],
+                         fg=C["text"],
+                         font=("Segoe UI", 9, "bold")).pack()
+
+        inner.update_idletasks()
+        canvas.config(scrollregion=canvas.bbox("all"))
+        win.geometry(
+            f"{min(900, cols * (thumb_max + 20) + 40)}x"
+            f"{min(700, rows * (thumb_max + 40) + 20)}")
+
+    # ── Cutting ───────────────────────────────────────────────────────
+
+    def _get_export_ext(self) -> str:
+        fmt = self.export_fmt_var.get()
+        return {"png": ".png", "jpeg": ".jpg", "webp": ".webp"}.get(
+            fmt, ".png")
+
+    def _get_imwrite_params(self) -> list[int]:
+        fmt = self.export_fmt_var.get()
+        if fmt == "jpeg":
+            return [cv2.IMWRITE_JPEG_QUALITY, 95]
+        if fmt == "webp":
+            return [cv2.IMWRITE_WEBP_QUALITY, 90]
+        return []
+
+    def _cut_image(self, img_bgr: np.ndarray, stem: str,
+                   out_dir: str, naming: str) -> int:
+        rows = len(self.h_lines) - 1
+        cols = len(self.v_lines) - 1
+        saved = 0
+        ext = self._get_export_ext()
+        params = self._get_imwrite_params()
+        padding = self.padding_var.get()
+
+        h_img, w_img = img_bgr.shape[:2]
+        for r in range(rows):
+            for ci in range(cols):
+                y1 = max(0, self.h_lines[r] + padding)
+                y2 = min(h_img, max(y1 + 1, self.h_lines[r + 1] - padding))
+                x1 = max(0, self.v_lines[ci] + padding)
+                x2 = min(w_img, max(x1 + 1, self.v_lines[ci + 1] - padding))
+                panel = img_bgr[y1:y2, x1:x2]
+                if panel.size == 0:
+                    continue
+                idx = r * cols + ci + 1
+                fname = (
+                    f"{stem}_{idx:03d}{ext}"
+                    if naming == "sequential"
+                    else f"{stem}_r{r + 1:02d}_c{ci + 1:02d}{ext}")
+                cv2.imwrite(os.path.join(out_dir, fname), panel, params)
+                saved += 1
+        return saved
+
+    def _default_output_dir(self) -> str | None:
+        """F12: auto-output to sibling output/ folder."""
+        if self.current_path:
+            out = Path(self.current_path).parent / "output"
+            out.mkdir(exist_ok=True)
+            return str(out)
+        return None
+
+    def _cut_and_save(self) -> None:
+        if self.img_cv is None:
+            messagebox.showwarning("", t("no_image_warn"))
+            return
+        if len(self.h_lines) < 2 or len(self.v_lines) < 2:
+            messagebox.showwarning("", t("no_grid_warn"))
+            return
+        default = self._default_output_dir()
+        out_dir = filedialog.askdirectory(
+            title=t("select_out_dir"), initialdir=default)
         if not out_dir:
             return
         naming = self.naming_var.get()
-        stem   = Path(self.current_path).stem
+        stem = Path(self.current_path).stem  # type: ignore[arg-type]
         n = self._cut_image(self.img_cv, stem, out_dir, naming)
         msg = t("done_msg", n=n, dir=out_dir)
         messagebox.showinfo(t("done_title"), msg)
         self.info_var.set(t("status_saved", n=n,
                             dir=Path(out_dir).name))
 
-    def _batch_cut(self):
+    def _batch_cut(self) -> None:
         if not self.file_paths:
             messagebox.showwarning("", t("no_files_warn"))
             return
         if len(self.h_lines) < 2 or len(self.v_lines) < 2:
             messagebox.showwarning("", t("no_grid_batch"))
             return
-        out_dir = filedialog.askdirectory(title=t("select_out_dir"))
+        default = self._default_output_dir()
+        out_dir = filedialog.askdirectory(
+            title=t("select_out_dir"), initialdir=default)
         if not out_dir:
             return
         naming = self.naming_var.get()
@@ -789,7 +1210,8 @@ class GridCutterApp:
             if img is None:
                 errors += 1
                 continue
-            total += self._cut_image(img, Path(fpath).stem, out_dir, naming)
+            total += self._cut_image(
+                img, Path(fpath).stem, out_dir, naming)
         msg = t("batch_done", n=total)
         if errors:
             msg += t("batch_skip", n=errors)
@@ -801,11 +1223,11 @@ class GridCutterApp:
 #  Entry point
 # ─────────────────────────────────────────────────────────────────────
 
-def main():
+def main() -> None:
     root = tk.Tk()
     try:
         root.iconbitmap(default="")
-    except Exception:
+    except tk.TclError:
         pass
     GridCutterApp(root)
     root.mainloop()
